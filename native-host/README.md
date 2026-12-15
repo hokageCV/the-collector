@@ -50,13 +50,12 @@ Failure:
 
 ## Table of contents
 
-Calibre's default chapter detection is keyword-based and falls back to
-harvesting local links. Exported articles have no keyword chapters, and many
-blogs wrap headings in permalinks, so that fallback makes every heading a flat
-top-level entry. The host passes explicit `--level1-toc` / `--level2-toc` /
-`--level3-toc` XPaths instead: each article's `<section> > h1` is level one,
-`h2` is level two, and `h3`-`h6` are level three. Kindle renders that hierarchy
-as collapsible chapters.
+The host uses each article's `<section> > h1` as a top-level Kindle chapter
+and disables lower-level TOC entries and Calibre's automatic heading/link
+detection. Subheadings remain in the article text but not in Kindle's chapter
+navigation. This keeps "time left in chapter" tied to the whole article;
+otherwise skipped heading levels can attach a subheading to the previous
+article and make chapter progress run backwards.
 
 ## Manual test (no Chrome)
 

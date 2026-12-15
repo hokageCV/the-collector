@@ -27,14 +27,11 @@ EBOOK_CONVERT_FALLBACKS = [
 
 CONVERT_TIMEOUT_S = 300
 
-# Calibre's default chapter detection is keyword-based ("Chapter", "Part", ...)
-# and otherwise falls back to harvesting local links, which produces a flat TOC
-# of every heading permalink. The export wraps each article in <section> with an
-# <h1> title, so map heading levels explicitly: article title, then h2 sections,
-# then h3-h6 subsections. Kindle renders the result as collapsible chapters.
+# Kindle uses the logical TOC for "time left in chapter". Calibre can attach an
+# h3 to an h2 in a previous article when the current article has no h2, making
+# the TOC run backwards. Use article titles only; headings remain in the text.
+# Disable Calibre's heading and link fallbacks so they cannot add extra chapters.
 TOC_LEVEL1 = "//h:section/h:h1"
-TOC_LEVEL2 = "//h:section//h:h2"
-TOC_LEVEL3 = "//h:section//*[name()='h3' or name()='h4' or name()='h5' or name()='h6']"
 
 
 def log(msg: str) -> None:
@@ -154,9 +151,13 @@ def handle_convert(zip_path_raw: object) -> dict:
             "--level1-toc",
             TOC_LEVEL1,
             "--level2-toc",
-            TOC_LEVEL2,
+            "/",
             "--level3-toc",
-            TOC_LEVEL3,
+            "/",
+            "--chapter",
+            "/",
+            "--max-toc-links",
+            "0",
         ]
         log(f"running: {' '.join(cmd)}")
         try:

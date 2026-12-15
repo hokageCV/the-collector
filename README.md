@@ -56,7 +56,9 @@ Each article is its own Kindle chapter. The section is a page break and the
 `<h1>` is the first node on that page, with nothing above it — Kindle assigns a
 page to the previous chapter when text precedes the new chapter's heading, and
 reports that page as "Chapter complete". Keeping the heading first is what makes
-chapter progress advance into the next article.
+chapter progress advance into the next article. Subheadings stay in the article
+text but are not separate Kindle navigation entries, so time left in chapter
+tracks the entire article.
 
 Manual fallback (no native host):
 
@@ -66,6 +68,9 @@ unzip the-collector-export.zip -d export/ && cd export/ \
   && ebook-convert combined.html "../reading_list_${DT}.azw3" \
     --title "My Reading List $(date '+%Y-%m-%d %H:%M')" \
     --authors "Various" \
+    --level1-toc '//h:section/h:h1' \
+    --level2-toc / --level3-toc / \
+    --chapter / --max-toc-links 0 \
   && cd .. && rm -rf export/ the-collector-export.zip
 ```
 

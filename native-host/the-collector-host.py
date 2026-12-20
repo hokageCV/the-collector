@@ -8,6 +8,7 @@ on stdout. stdout is protocol-only; diagnostics go to stderr.
 
 import json
 import os
+import random
 import shutil
 import struct
 import subprocess
@@ -97,6 +98,19 @@ def find_combined_html(workdir: Path) -> Path | None:
     return None
 
 
+def random_cover() -> Path | None:
+    folder = Path.home() / "Pictures" / "wallpapers"
+    try:
+        images = [
+            path for path in folder.iterdir()
+            if path.suffix.lower() in {".jpg", ".jpeg", ".png"}
+            and path.is_file() and os.access(path, os.R_OK)
+        ]
+    except OSError:
+        return None
+    return random.choice(images) if images else None
+
+
 def handle_convert(zip_path_raw: object) -> dict:
     if not isinstance(zip_path_raw, str) or not zip_path_raw:
         return {"success": False, "error": "Invalid zipPath."}
@@ -159,6 +173,9 @@ def handle_convert(zip_path_raw: object) -> dict:
             "--max-toc-links",
             "0",
         ]
+        cover = random_cover()
+        if cover:
+            cmd.extend(["--cover", str(cover)])
         log(f"running: {' '.join(cmd)}")
         try:
             proc = subprocess.run(

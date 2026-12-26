@@ -35,6 +35,7 @@ Notes:
 ## Usage
 
 - Click the toolbar icon and press **Save** to clip the current article.
+- In the popup header, choose **Export current article** to export the active tab without saving it or changing your collection.
 - Or press **Ctrl+Shift+E** from any tab — same save flow, no popup needed. 
   - Remappable at `chrome://extensions/shortcuts`.
 
@@ -48,9 +49,8 @@ The collection is cleared only after a successful conversion (when
 "Export & clear" is selected). On failure the ZIP is kept in Downloads and
 the error is shown.
 
-Exporting from the popup is safe: the download starts in the popup but the
-conversion and cleanup run in the background service worker, so closing the
-popup mid-export doesn't interrupt anything.
+Keep the popup open until the download starts. Conversion and cleanup then
+run in the background, even if you close the popup.
 
 Each article is its own Kindle chapter. The section is a page break and the
 `<h1>` is the first node on that page, with nothing above it — Kindle assigns a

@@ -1,8 +1,17 @@
 import Sortable from 'sortablejs';
 import { getArticleByUrl, listArticles, deleteArticle, updateOrder } from '../db/db';
+import { localizeImages, type ArticleImage } from '../export/article-images';
 import { startBundleDownload } from '../export/build-bundle';
-import type { ExportConvertResponse, ExportMode, ProgressMessage, SaveArticleResponse } from '../messages';
+import type {
+  CaptureArticleRequest,
+  CaptureArticleResponse,
+  ExportConvertResponse,
+  ExportMode,
+  ProgressMessage,
+  SaveArticleResponse,
+} from '../messages';
 const saveButton = document.getElementById('save') as HTMLButtonElement | null;
+const exportCurrentBtn = document.querySelector<HTMLButtonElement>('#export-current');
 const statusEl = document.getElementById('status') as HTMLParagraphElement | null;
 const exportActionBtn = document.getElementById('export-action') as HTMLButtonElement | null;
 const exportMenuBtn = document.getElementById('export-menu') as HTMLButtonElement | null;
@@ -13,6 +22,8 @@ const emptyEl = document.getElementById('empty') as HTMLParagraphElement | null;
 type ExportAction = ExportMode;
 
 let exportAction: ExportAction = 'clear';
+let exporting: 'current' | 'collection' | null = null;
+let saving = false;
 
 function setStatus(text: string, kind: 'info' | 'error' | 'success' = 'info'): void {
   if (!statusEl) return;
@@ -24,8 +35,8 @@ async function renderSaved(): Promise<void> {
   await syncSaveButton();
   if (!savedEl || !emptyEl || !exportActionBtn || !exportMenuBtn) return;
   const articles = await listArticles();
-  exportActionBtn.disabled = articles.length === 0;
-  exportMenuBtn.disabled = articles.length === 0;
+  exportActionBtn.disabled = exporting !== null || articles.length === 0;
+  exportMenuBtn.disabled = exportActionBtn.disabled;
   emptyEl.hidden = articles.length > 0;
   savedEl.innerHTML = '';
   for (const a of articles) {
@@ -144,7 +155,7 @@ async function syncSaveButton(): Promise<void> {
   if (!saveButton) return;
   const tab = await getActiveTab();
   const existing = tab?.url ? await getArticleByUrl(tab.url) : undefined;
-  saveButton.disabled = existing !== undefined;
+  saveButton.disabled = saving || exporting === 'current' || existing !== undefined;
 }
 
 function saveToBackground(tabId: number): Promise<SaveArticleResponse> {
@@ -163,24 +174,30 @@ chrome.runtime.onMessage.addListener((msg: ProgressMessage) => {
 });
 
 async function onSave(): Promise<void> {
-  if (!saveButton) return;
+  if (!saveButton || saving || exporting === 'current') return;
+  saving = true;
   saveButton.disabled = true;
+  if (exportCurrentBtn) exportCurrentBtn.disabled = true;
   setStatus('Extracting…');
 
-  const tab = await getActiveTab();
-  if (!tab?.id || !tab.url) {
-    setStatus('No active tab.', 'error');
-    saveButton.disabled = false;
-    return;
-  }
+  try {
+    const tab = await getActiveTab();
+    if (typeof tab?.id !== 'number' || !tab.url) {
+      setStatus('No active tab.', 'error');
+      return;
+    }
 
-  const res = await saveToBackground(tab.id);
-  if (res.ok) {
-    setStatus(`Saved: ${tab.title ?? tab.url}`, 'success');
-    await renderSaved();
-  } else {
-    setStatus(`Save failed: ${res.reason ?? 'unknown'}`, 'error');
-    saveButton.disabled = false;
+    const res = await saveToBackground(tab.id);
+    if (res.ok) {
+      setStatus(`Saved: ${tab.title ?? tab.url}`, 'success');
+      await renderSaved();
+    } else {
+      setStatus(`Save failed: ${res.reason ?? 'unknown'}`, 'error');
+    }
+  } finally {
+    saving = false;
+    if (exportCurrentBtn) exportCurrentBtn.disabled = exporting !== null;
+    await syncSaveButton();
   }
 }
 
@@ -211,18 +228,41 @@ function exportToBackground(downloadId: number, mode: ExportMode): Promise<Expor
   });
 }
 
-async function runExport(): Promise<void> {
-  if (!exportActionBtn || !exportMenuBtn) return;
+async function startCurrentArticleDownload(): ReturnType<typeof startBundleDownload> {
+  const tab = await getActiveTab();
+  if (typeof tab?.id !== 'number' || !tab.url) throw new Error('No active tab.');
+
+  setStatus('Extracting…');
+  const article: CaptureArticleResponse | undefined = await chrome.runtime.sendMessage({
+    type: 'capture-article',
+    tabId: tab.id,
+  } satisfies CaptureArticleRequest);
+  if (!article?.ok) throw new Error(article?.reason ?? 'No response from the extension.');
+
+  setStatus('Preparing export…');
+  const images: ArticleImage[] = [];
+  const html = await localizeImages(article.html, article.images ?? [], (image) => {
+    images.push(image);
+  });
+  return startBundleDownload({ title: article.title, url: article.url, html, images });
+}
+
+async function runExport(source: 'current' | 'collection'): Promise<void> {
+  if (!exportActionBtn || !exportMenuBtn || exporting || (source === 'current' && saving)) return;
+  exporting = source;
+  const mode = source === 'current' ? 'export' : exportAction;
   exportActionBtn.disabled = true;
   exportMenuBtn.disabled = true;
-  // Only the download start needs this page; the worker owns everything after,
-  // so closing this popup mid-export is safe.
+  if (exportCurrentBtn) exportCurrentBtn.disabled = true;
+  if (source === 'current' && saveButton) saveButton.disabled = true;
+  closeExportMenu();
+  // The worker owns conversion once the popup hands off the download ID.
   setStatus('Starting export…');
   let revokeUrl: (() => void) | null = null;
   try {
-    const started = await startBundleDownload();
+    const started = source === 'current' ? await startCurrentArticleDownload() : await startBundleDownload();
     revokeUrl = started.revokeUrl;
-    const res = await exportToBackground(started.downloadId, exportAction);
+    const res = await exportToBackground(started.downloadId, mode);
     if (res.ok) {
       const name = res.outputPath?.split('/').pop() ?? res.outputPath ?? '';
       const suffix = res.warning ? ` ${res.warning}` : '';
@@ -234,14 +274,17 @@ async function runExport(): Promise<void> {
       setStatus(`Export failed: ${res.message ?? 'unknown error'}`, 'error');
     }
   } catch (err) {
-    setStatus(`Export failed: ${String(err)}`, 'error');
+    setStatus(`Export failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
   } finally {
     revokeUrl?.();
+    exporting = null;
+    if (exportCurrentBtn) exportCurrentBtn.disabled = saving;
     await renderSaved();
   }
 }
 
-exportActionBtn?.addEventListener('click', () => void runExport());
+exportActionBtn?.addEventListener('click', () => void runExport('collection'));
+exportCurrentBtn?.addEventListener('click', () => void runExport('current'));
 
 exportMenuBtn?.addEventListener('click', () => {
   if (!exportMenu || !exportMenuBtn) return;

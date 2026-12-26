@@ -21,7 +21,7 @@ export interface ArticleSection {
   /** Sanitized article body, inserted verbatim. */
   html: string;
   /** Pre-formatted save date, e.g. `11/25/2026`. */
-  savedLabel: string;
+  savedLabel?: string;
 }
 
 export function escapeHtml(s: string): string {
@@ -37,8 +37,9 @@ export function escapeHtml(s: string): string {
 }
 
 export function articleSectionHtml(article: ArticleSection): string {
+  const saved = article.savedLabel ? ` — saved ${escapeHtml(article.savedLabel)}` : '';
   const meta = `<p class="meta">Source: <a href="${escapeHtml(
     article.url,
-  )}">${escapeHtml(article.url)}</a> — saved ${escapeHtml(article.savedLabel)}</p>`;
+  )}">${escapeHtml(article.url)}</a>${saved}</p>`;
   return `<section id="${escapeHtml(article.slug)}">\n<h1>${escapeHtml(article.title)}</h1>\n${meta}\n${article.html}\n<p class="article-boundary article-end"><strong>=========== ARTICLE END ===========</strong></p>\n</section>`;
 }

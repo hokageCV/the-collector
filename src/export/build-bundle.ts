@@ -1,26 +1,20 @@
 import { zipSync } from 'fflate';
 import { listArticles, getImagesForArticle } from '../db/db';
 import themeCss from '../styles/theme.css';
+import { imagePath, type ArticleImage } from './article-images';
 import { replaceEmojiWithImages, containsEmoji } from './emoji';
 import { createEmojiRenderer } from './emoji-render';
-import { articleSectionHtml, escapeHtml } from './article-section';
+import { articleSectionHtml, escapeHtml, type ArticleSection } from './article-section';
 
-const MIME_EXT: Record<string, string> = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/webp': 'webp',
-  'image/gif': 'gif',
-  'image/svg+xml': 'svg',
-  'image/bmp': 'bmp',
-  'image/avif': 'avif',
-};
-
-function extForMime(mime: string): string {
-  return MIME_EXT[mime] ?? 'img';
+interface BundleArticle extends ArticleSection {
+  loadImages: () => Promise<ArticleImage[]>;
 }
 
-function formatDate(ts: number): string {
-  return new Date(ts).toLocaleDateString();
+interface CurrentArticleBundle {
+  title: string;
+  url: string;
+  html: string;
+  images: ArticleImage[];
 }
 
 export async function waitForDownloadCompletion(id: number): Promise<void> {
@@ -62,25 +56,14 @@ export async function getDownloadPath(id: number): Promise<string> {
  * emoji rasterization needs DOMParser and canvas, which a service worker has
  * no access to.
  */
-export async function buildZipBlob(): Promise<Blob> {
-  const articles = await listArticles();
+async function buildZipBlob(articles: BundleArticle[]): Promise<Blob> {
   if (articles.length === 0) throw new Error('No articles to export');
 
   const toc = articles
     .map((a) => `<li><a href="#${a.slug}">${escapeHtml(a.title)}</a></li>`)
     .join('\n');
 
-  const sections = articles
-    .map((a) =>
-      articleSectionHtml({
-        slug: a.slug,
-        title: a.title,
-        url: a.url,
-        html: a.html,
-        savedLabel: formatDate(a.saved_at),
-      }),
-    )
-    .join('\n');
+  const sections = articles.map(articleSectionHtml).join('\n');
 
   let doc = `<!doctype html>
 <html lang="en">
@@ -208,9 +191,9 @@ ${sections}
   const files: Record<string, Uint8Array> = {};
 
   for (const a of articles) {
-    const imgs = await getImagesForArticle(a.id);
+    const imgs = await a.loadImages();
     for (const img of imgs) {
-      const path = `images/${img.key}.${extForMime(img.mime_type)}`;
+      const path = imagePath(img.key, img.mime_type);
       files[path] = new Uint8Array(await img.blob.arrayBuffer());
     }
   }
@@ -244,8 +227,17 @@ ${sections}
  * which waits for completion, converts, and cleans up — so this page may
  * close (e.g. popup auto-close) right after this resolves.
  */
-export async function startBundleDownload(): Promise<{ downloadId: number; revokeUrl: () => void }> {
-  const blob = await buildZipBlob();
+export async function startBundleDownload(
+  current?: CurrentArticleBundle,
+): Promise<{ downloadId: number; revokeUrl: () => void }> {
+  const articles = current
+    ? [{ ...current, slug: 'article', loadImages: async () => current.images }]
+    : (await listArticles()).map((article) => ({
+        ...article,
+        savedLabel: new Date(article.saved_at).toLocaleDateString(),
+        loadImages: () => getImagesForArticle(article.id),
+      }));
+  const blob = await buildZipBlob(articles);
   const url = URL.createObjectURL(blob);
   try {
     const downloadId = await chrome.downloads.download({

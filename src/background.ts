@@ -6,9 +6,12 @@ import {
   saveImage,
   type ArticleRecord,
 } from './db/db';
+import { localizeImages } from './export/article-images';
 import { getDownloadPath, waitForDownloadCompletion } from './export/build-bundle';
 import { convertViaNativeHost } from './native/convert';
 import type {
+  CaptureArticleRequest,
+  CaptureArticleResponse,
   DetectResponse,
   ExportConvertRequest,
   ExportConvertResponse,
@@ -21,26 +24,11 @@ import type {
   WidgetInfo,
 } from './messages';
 
-const MAX_IMAGE_WIDTH = 1600;
 const CAPTURE_SPACING_MS = 450;
 const SCROLL_SETTLE_MS = 200;
 // Avoid flashing feedback for quick saves, while reassuring users before a
 // noticeably slow save feels unresponsive.
 const PROCESSING_TOAST_DELAY_MS = 250;
-
-const MIME_EXT: Record<string, string> = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/webp': 'webp',
-  'image/gif': 'gif',
-  'image/svg+xml': 'svg',
-  'image/bmp': 'bmp',
-  'image/avif': 'avif',
-};
-
-function extForMime(mime: string): string {
-  return MIME_EXT[mime] ?? 'img';
-}
 
 function slugify(title: string): string {
   const base = title
@@ -71,85 +59,6 @@ function reportProgress(text: string): void {
   } catch {
     // No receiver (popup closed) — progress is best-effort.
   }
-}
-
-async function fetchImage(url: string): Promise<{ blob: Blob; mime: string }> {
-  const resp = await fetch(url, { credentials: 'omit' });
-  if (!resp.ok) throw new Error(`fetch failed: ${resp.status}`);
-  const blob = await resp.blob();
-  const mime = blob.type || 'image/jpeg';
-
-  try {
-    const bitmap = await createImageBitmap(blob);
-    if (bitmap.width > MAX_IMAGE_WIDTH) {
-      const scale = MAX_IMAGE_WIDTH / bitmap.width;
-      const w = MAX_IMAGE_WIDTH;
-      const h = Math.round(bitmap.height * scale);
-      const canvas = new OffscreenCanvas(w, h);
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(bitmap, 0, 0, w, h);
-        bitmap.close();
-        const out = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
-        return { blob: out, mime: 'image/jpeg' };
-      }
-    }
-    bitmap.close();
-  } catch {
-    // Not decodable as a bitmap; store the original blob as-is.
-  }
-  return { blob, mime };
-}
-
-async function makePlaceholderImage(): Promise<{ blob: Blob; mime: string }> {
-  const canvas = new OffscreenCanvas(800, 450);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('no 2d context');
-  ctx.fillStyle = '#e8eaed';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.strokeStyle = '#bdc1c6';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(12, 12, canvas.width - 24, canvas.height - 24);
-  const blob = await canvas.convertToBlob({ type: 'image/png' });
-  return { blob, mime: 'image/png' };
-}
-
-async function fetchAndStoreImages(
-  urls: string[],
-  articleId: string,
-): Promise<Map<string, string>> {
-  const replacements = new Map<string, string>();
-  for (const url of urls) {
-    try {
-      const { blob, mime } = await fetchImage(url);
-      const key = crypto.randomUUID();
-      const local = `images/${key}.${extForMime(mime)}`;
-      await saveImage({ key, article_id: articleId, original_src: url, blob, mime_type: mime });
-      replacements.set(url, local);
-    } catch {
-      // Unfetchable image: swap in a stored placeholder so nothing stays remote.
-      try {
-        const { blob, mime } = await makePlaceholderImage();
-        const key = crypto.randomUUID();
-        const local = `images/${key}.${extForMime(mime)}`;
-        await saveImage({ key, article_id: articleId, original_src: url, blob, mime_type: mime });
-        replacements.set(url, local);
-      } catch {
-        // Could not even store a placeholder; leave the remote URL as-is.
-      }
-    }
-  }
-  return replacements;
-}
-
-function rewriteHtml(html: string, replacements: Map<string, string>): string {
-  let out = html;
-  for (const [url, local] of replacements) {
-    // Serialized attribute values escape '&' to '&amp;'; match both forms.
-    out = out.split(url.replace(/&/g, '&amp;')).join(local);
-    out = out.split(url).join(local);
-  }
-  return out;
 }
 
 // ---- Widget screenshot capture (Phase 2) ------------------------------------
@@ -233,18 +142,18 @@ async function captureWidget(
 
 type WidgetRect = { x: number; y: number; width: number; height: number };
 
-async function handleSave(req: SaveArticleRequest): Promise<SaveArticleResponse> {
-  if (typeof req.tabId !== 'number') {
+async function captureArticle(tabId: number): Promise<CaptureArticleResponse> {
+  if (typeof tabId !== 'number') {
     return { ok: false, reason: 'missing tabId' };
   }
 
-  const tab = await chrome.tabs.get(req.tabId).catch(() => null);
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab) return { ok: false, reason: 'tab not found' };
   const windowId = tab.windowId;
 
   try {
     await chrome.scripting.executeScript({
-      target: { tabId: req.tabId },
+      target: { tabId },
       files: ['content-script.js'],
     });
   } catch (err) {
@@ -254,7 +163,7 @@ async function handleSave(req: SaveArticleRequest): Promise<SaveArticleResponse>
   let detect: DetectResponse;
   try {
     const result = await chrome.scripting.executeScript({
-      target: { tabId: req.tabId },
+      target: { tabId },
       func: () => window.__theCollectorDetect!(),
     });
     detect = result[0].result as DetectResponse;
@@ -267,7 +176,7 @@ async function handleSave(req: SaveArticleRequest): Promise<SaveArticleResponse>
     const widget = detect.widgets[i];
     reportProgress(`Capturing widget ${i + 1} of ${detect.widgets.length}…`);
     try {
-      const shot = await captureWidget(req.tabId, windowId, widget, detect.dpr);
+      const shot = await captureWidget(tabId, windowId, widget, detect.dpr);
       if (shot) screenshots[widget.id] = shot;
     } catch {
       // Skip this widget; it falls back to DOMPurify's text-soup behavior.
@@ -278,7 +187,7 @@ async function handleSave(req: SaveArticleRequest): Promise<SaveArticleResponse>
   // Restore the original scroll position after capture.
   await chrome.scripting
     .executeScript({
-      target: { tabId: req.tabId },
+      target: { tabId },
       func: (s: { x: number; y: number }) => window.scrollTo(s.x, s.y),
       args: [detect.scroll],
     })
@@ -287,7 +196,7 @@ async function handleSave(req: SaveArticleRequest): Promise<SaveArticleResponse>
   let extract: ExtractResponse;
   try {
     const result = await chrome.scripting.executeScript({
-      target: { tabId: req.tabId },
+      target: { tabId },
       func: (sc: Record<string, string>) => window.__theCollectorExtract!(sc),
       args: [screenshots],
     });
@@ -296,18 +205,26 @@ async function handleSave(req: SaveArticleRequest): Promise<SaveArticleResponse>
     return { ok: false, reason: `extract failed: ${String(err)}` };
   }
 
-  if (!extract.ok || !extract.html || !extract.url) {
+  if (!extract?.ok || !extract.html || !extract.url) {
     return {
       ok: false,
       reason: `invalid extract payload (${extract?.reason ?? 'missing fields'})`,
     };
   }
 
+  return { ...extract, ok: true, html: extract.html, url: extract.url };
+}
+
+async function handleSave(req: SaveArticleRequest): Promise<SaveArticleResponse> {
+  const extract = await captureArticle(req.tabId);
+  if (!extract.ok) return extract;
+
   const existing = req.overwriteId ? await getArticleByUrl(extract.url) : undefined;
   const articleId = req.overwriteId ?? existing?.id ?? crypto.randomUUID();
 
-  const replacements = await fetchAndStoreImages(extract.images ?? [], articleId);
-  const html = rewriteHtml(extract.html, replacements);
+  const html = await localizeImages(extract.html, extract.images ?? [], (image) =>
+    saveImage({ ...image, article_id: articleId }),
+  );
 
   const articles = await listArticles();
   let slug: string;
@@ -340,6 +257,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     handleSave(msg as SaveArticleRequest)
       .then(sendResponse)
       .catch((err) => sendResponse({ ok: false, reason: String(err) }));
+    return true;
+  }
+  if (msg && msg.type === 'capture-article') {
+    captureArticle((msg as CaptureArticleRequest).tabId)
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, reason: String(err) } satisfies CaptureArticleResponse));
     return true;
   }
   if (msg && msg.type === 'export-convert') {

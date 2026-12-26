@@ -29,6 +29,15 @@ export interface ExtractResponse {
   images?: string[];
 }
 
+export interface CaptureArticleRequest {
+  type: 'capture-article';
+  tabId: number;
+}
+
+export type CaptureArticleResponse =
+  | (ExtractResponse & { ok: true; html: string; url: string })
+  | { ok: false; reason: string };
+
 export interface SaveArticleRequest {
   type: 'save';
   tabId: number;

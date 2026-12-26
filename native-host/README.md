@@ -10,7 +10,7 @@ Messaging (`chrome.runtime.sendNativeMessage`).
 - Calibre (`ebook-convert` on PATH, or at `/usr/bin/ebook-convert`,
   `/usr/local/bin/ebook-convert`, `/opt/calibre/bin/ebook-convert`)
 - Chrome/Chromium + the extension loaded from `dist/`
-- Optional: Pillow for Python 3 (`python3-pillow` on Fedora) to rotate landscape covers.
+- Optional: Pillow for Python 3 (`python3-pillow` on Fedora) for wallpaper covers.
 
 ## Install
 
@@ -60,10 +60,12 @@ article and make chapter progress run backwards.
 
 ## Covers
 
-The host randomly picks a readable JPG or PNG from `~/Pictures/wallpapers`.
-With Pillow installed, wide covers are rotated 90° clockwise so they read
-upright when you turn the Kindle counterclockwise. Portrait covers and the
-book's reading layout keep their usual orientation.
+With Pillow installed, the host picks a random JPG or PNG from
+`~/Pictures/wallpapers` and converts it to a JPEG no larger than 600 × 800
+pixels. It keeps the image's proportions and rotates wide covers 90° clockwise
+so they read upright when you turn the Kindle counterclockwise. The source
+wallpaper and the book's reading layout are unchanged. If the cover can't be
+prepared, Calibre handles the export without a custom cover.
 
 ## Manual test (no Chrome)
 

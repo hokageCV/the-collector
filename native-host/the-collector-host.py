@@ -27,6 +27,7 @@ EBOOK_CONVERT_FALLBACKS = [
 ]
 
 CONVERT_TIMEOUT_S = 300
+KINDLE_COVER_SIZE = (600, 800)
 
 # Kindle uses the logical TOC for "time left in chapter". Calibre can attach an
 # h3 to an h2 in a previous article when the current article has no h2, making
@@ -111,25 +112,28 @@ def random_cover() -> Path | None:
     return random.choice(images) if images else None
 
 
-def orient_cover(cover: Path, workdir: Path) -> Path:
+def prepare_cover(cover: Path, workdir: Path) -> Path | None:
     try:
         from PIL import Image, ImageOps
     except ImportError:
-        log("using original cover: Pillow is not installed")
-        return cover
+        log("skipping wallpaper cover: Pillow is not installed")
+        return None
 
     try:
         with Image.open(cover) as source:
             image = ImageOps.exif_transpose(source)
-            if image.width <= image.height:
-                return cover
-            # Turn the Kindle counterclockwise to view a wide cover upright.
-            rotated = workdir / "sideways-cover.png"
-            image.transpose(Image.Transpose.ROTATE_270).convert("RGB").save(rotated)
-            return rotated
+            landscape = image.width > image.height
+            bounds = KINDLE_COVER_SIZE[::-1] if landscape else KINDLE_COVER_SIZE
+            image.thumbnail(bounds, Image.Resampling.LANCZOS)
+            if landscape:
+                # Turn the Kindle counterclockwise to view a wide cover upright.
+                image = image.transpose(Image.Transpose.ROTATE_270)
+            prepared = workdir / "kindle-cover.jpg"
+            image.convert("RGB").save(prepared, quality=78, optimize=True)
+            return prepared
     except (OSError, ValueError, Image.DecompressionBombError) as e:
-        log(f"using original cover: {e}")
-        return cover
+        log(f"skipping wallpaper cover: {e}")
+        return None
 
 
 def handle_convert(zip_path_raw: object) -> dict:
@@ -196,7 +200,9 @@ def handle_convert(zip_path_raw: object) -> dict:
         ]
         cover = random_cover()
         if cover:
-            cmd.extend(["--cover", str(orient_cover(cover, tmpdir))])
+            prepared_cover = prepare_cover(cover, tmpdir)
+            if prepared_cover:
+                cmd.extend(["--cover", str(prepared_cover)])
         log(f"running: {' '.join(cmd)}")
         try:
             proc = subprocess.run(

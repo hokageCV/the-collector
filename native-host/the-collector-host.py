@@ -111,6 +111,27 @@ def random_cover() -> Path | None:
     return random.choice(images) if images else None
 
 
+def orient_cover(cover: Path, workdir: Path) -> Path:
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        log("using original cover: Pillow is not installed")
+        return cover
+
+    try:
+        with Image.open(cover) as source:
+            image = ImageOps.exif_transpose(source)
+            if image.width <= image.height:
+                return cover
+            # Turn the Kindle counterclockwise to view a wide cover upright.
+            rotated = workdir / "sideways-cover.png"
+            image.transpose(Image.Transpose.ROTATE_270).convert("RGB").save(rotated)
+            return rotated
+    except (OSError, ValueError, Image.DecompressionBombError) as e:
+        log(f"using original cover: {e}")
+        return cover
+
+
 def handle_convert(zip_path_raw: object) -> dict:
     if not isinstance(zip_path_raw, str) or not zip_path_raw:
         return {"success": False, "error": "Invalid zipPath."}
@@ -175,7 +196,7 @@ def handle_convert(zip_path_raw: object) -> dict:
         ]
         cover = random_cover()
         if cover:
-            cmd.extend(["--cover", str(cover)])
+            cmd.extend(["--cover", str(orient_cover(cover, tmpdir))])
         log(f"running: {' '.join(cmd)}")
         try:
             proc = subprocess.run(

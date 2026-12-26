@@ -10,6 +10,7 @@ Messaging (`chrome.runtime.sendNativeMessage`).
 - Calibre (`ebook-convert` on PATH, or at `/usr/bin/ebook-convert`,
   `/usr/local/bin/ebook-convert`, `/opt/calibre/bin/ebook-convert`)
 - Chrome/Chromium + the extension loaded from `dist/`
+- Optional: Pillow for Python 3 (`python3-pillow` on Fedora) to rotate landscape covers.
 
 ## Install
 
@@ -56,6 +57,13 @@ detection. Subheadings remain in the article text but not in Kindle's chapter
 navigation. This keeps "time left in chapter" tied to the whole article;
 otherwise skipped heading levels can attach a subheading to the previous
 article and make chapter progress run backwards.
+
+## Covers
+
+The host randomly picks a readable JPG or PNG from `~/Pictures/wallpapers`.
+With Pillow installed, wide covers are rotated 90° clockwise so they read
+upright when you turn the Kindle counterclockwise. Portrait covers and the
+book's reading layout keep their usual orientation.
 
 ## Manual test (no Chrome)
 

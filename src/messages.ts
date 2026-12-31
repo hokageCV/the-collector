@@ -66,6 +66,7 @@ export interface ExportConvertRequest {
   type: 'export-convert';
   /** chrome.downloads id started by the page (blob download survives page death). */
   downloadId: number;
+  native: boolean;
   mode: ExportMode;
 }
 

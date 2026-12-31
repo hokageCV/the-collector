@@ -21,7 +21,7 @@ const emptyEl = document.getElementById('empty') as HTMLParagraphElement | null;
 
 type ExportAction = ExportMode;
 
-let exportAction: ExportAction = 'clear';
+let exportAction: ExportAction = 'export';
 let exporting: 'current' | 'collection' | null = null;
 let saving = false;
 
@@ -220,9 +220,9 @@ function closeExportMenu(): void {
   exportMenuBtn.setAttribute('aria-expanded', 'false');
 }
 
-function exportToBackground(downloadId: number, mode: ExportMode): Promise<ExportConvertResponse> {
+function exportToBackground(downloadId: number, native: boolean, mode: ExportMode): Promise<ExportConvertResponse> {
   return new Promise((resolve) => {
-    chrome.runtime.sendMessage({ type: 'export-convert', downloadId, mode }, (resp: ExportConvertResponse) => {
+    chrome.runtime.sendMessage({ type: 'export-convert', downloadId, native, mode }, (resp: ExportConvertResponse) => {
       resolve(resp ?? { ok: false, message: chrome.runtime.lastError?.message ?? 'no response' });
     });
   });
@@ -262,7 +262,7 @@ async function runExport(source: 'current' | 'collection'): Promise<void> {
   try {
     const started = source === 'current' ? await startCurrentArticleDownload() : await startBundleDownload();
     revokeUrl = started.revokeUrl;
-    const res = await exportToBackground(started.downloadId, mode);
+    const res = await exportToBackground(started.downloadId, started.native, mode);
     if (res.ok) {
       const name = res.outputPath?.split('/').pop() ?? res.outputPath ?? '';
       const suffix = res.warning ? ` ${res.warning}` : '';
@@ -310,7 +310,7 @@ document.addEventListener('keydown', (event) => {
 });
 
 void chrome.storage.local.get('exportAction').then(({ exportAction: savedAction }) => {
-  if (savedAction === 'clear' || savedAction === 'export') setExportAction(savedAction);
+  setExportAction(savedAction === 'clear' ? 'clear' : 'export');
 });
 
 void renderSaved();

@@ -1,3 +1,4 @@
+import { buildAzw3, readingListCover } from './azw3';
 import { zipSync } from 'fflate';
 import { listArticles, getImagesForArticle } from '../db/db';
 import themeCss from '../styles/theme.css';
@@ -47,16 +48,16 @@ export async function waitForDownloadCompletion(id: number): Promise<void> {
 
 export async function getDownloadPath(id: number): Promise<string> {
   const [item] = await chrome.downloads.search({ id });
-  if (!item?.filename) throw new Error('Could not locate the downloaded ZIP on disk');
+  if (!item?.filename) throw new Error('Could not locate the download on disk');
   return item.filename;
 }
 
 /**
- * Builds the export ZIP in memory. Runs in an extension page (popup/options):
+ * Builds the export in memory. Runs in an extension page (popup/options):
  * emoji rasterization needs DOMParser and canvas, which a service worker has
  * no access to.
  */
-async function buildZipBlob(articles: BundleArticle[]): Promise<Blob> {
+export async function buildExport(articles: BundleArticle[], native: boolean) {
   if (articles.length === 0) throw new Error('No articles to export');
 
   const toc = articles
@@ -214,22 +215,28 @@ ${sections}
     }
   }
 
+  if (!native) {
+    const now = new Date();
+    const stamp = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' ');
+    const blob = await buildAzw3(doc, files, articles.map(a => a.title), `My Reading List ${stamp}`, await readingListCover(stamp));
+    return { blob, filename: `reading_list_${stamp.replace(' ', '_').replace(':', '-')}.azw3` };
+  }
   files['combined.html'] = new TextEncoder().encode(doc);
 
   const zipped = zipSync(files, { level: 6 });
-  return new Blob([zipped], { type: 'application/zip' });
+  return { blob: new Blob([zipped], { type: 'application/zip' }), filename: 'the-collector-export.zip' };
 }
 
 /**
  * Page-context entry point (URL.createObjectURL is unavailable in the service
- * worker). Builds the ZIP, starts the browser download, and returns the
+ * worker). Builds the file, starts the browser download, and returns the
  * download id plus a revoker. The caller hands the id to the service worker,
  * which waits for completion, converts, and cleans up — so this page may
  * close (e.g. popup auto-close) right after this resolves.
  */
 export async function startBundleDownload(
   current?: CurrentArticleBundle,
-): Promise<{ downloadId: number; revokeUrl: () => void }> {
+): Promise<{ downloadId: number; native: boolean; revokeUrl: () => void }> {
   const articles = current
     ? [{ ...current, slug: 'article', loadImages: async () => current.images }]
     : (await listArticles()).map((article) => ({
@@ -237,15 +244,16 @@ export async function startBundleDownload(
         savedLabel: new Date(article.saved_at).toLocaleDateString(),
         loadImages: () => getImagesForArticle(article.id),
       }));
-  const blob = await buildZipBlob(articles);
+  const native = (await chrome.storage.local.get('useCalibre')).useCalibre === true;
+  const { blob, filename } = await buildExport(articles, native);
   const url = URL.createObjectURL(blob);
   try {
     const downloadId = await chrome.downloads.download({
       url,
-      filename: 'the-collector-export.zip',
+      filename,
       saveAs: false,
     });
-    return { downloadId, revokeUrl: () => URL.revokeObjectURL(url) };
+    return { downloadId, native, revokeUrl: () => URL.revokeObjectURL(url) };
   } catch (err) {
     URL.revokeObjectURL(url);
     throw err;

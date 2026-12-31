@@ -8,7 +8,7 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
-  "description": "Extract, sanitize, and store blog articles locally; export an HTML+images bundle for Calibre.",
+  "description": "Extract, sanitize, and store blog articles locally; export Kindle AZW3 books directly in the browser.",
   "permissions": ["activeTab", "scripting", "storage", "downloads", "nativeMessaging"],
   "host_permissions": ["<all_urls>"],
   "externally_connectable": {

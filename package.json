@@ -3,13 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "MV3 The Collector: extract, sanitize, store locally, export HTML+images bundle for Calibre.",
+  "description": "MV3 The Collector: extract, sanitize, store locally, export AZW3 in the browser.",
   "scripts": {
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist",
-    "test": "npm run build && node test/run.mjs && node test/emoji.mjs && node test/article-section.mjs && node --test test/external-save.mjs",
+    "test": "npm run build && node test/run.mjs && node test/emoji.mjs && node test/article-section.mjs && node test/azw3.mjs && node --test test/external-save.mjs",
+    "test:calibre": "npm run build && node test/azw3.mjs --compare",
     "test:update": "npm run build && node test/run.mjs --update"
   },
   "dependencies": {

@@ -2,8 +2,8 @@
 
 A Manifest V3 browser extension that extracts a blog article from the current
 tab, sanitizes it (Readability + DOMPurify), stores it locally in IndexedDB,
-and exports a self-contained HTML + images bundle for conversion with Calibre
-(`.azw3` / `.epub`).
+and writes Kindle books (`.azw3`) directly in the browser. Exporting saved
+articles works offline. Each browser profile has its own collection.
 
 ## Install (unpacked)
 
@@ -11,7 +11,11 @@ and exports a self-contained HTML + images bundle for conversion with Calibre
 2. `npm run build` (outputs to `dist/`)
 3. Open `chrome://extensions` (or `brave://extensions`), enable **Developer
    mode**, **Load unpacked**, and select the `dist/` folder.
-4. For one-click Kindle conversion, install the native host (Linux):
+
+### Optional: use installed Calibre (Linux)
+
+For the previous conversion pipeline, enable **Use installed Calibre** on
+the Saved Articles page and install the native host:
 
 ```bash
 ./native-host/install.sh --extension-id <PASTE_ID_HERE>
@@ -64,16 +68,24 @@ and use the toolbar instead.
 
 ## Convert to Kindle (.azw3)
 
-Export from the popup or Options page. With the native host installed (see
-`native-host/README.md`) and [Calibre](https://calibre-ebook.com/) installed
-(`ebook-convert` on PATH), the extension auto-converts the download to a
-timestamped `reading_list_<date>.azw3` next to the zip, then deletes the zip.
-The collection is cleared only after a successful conversion (when
-"Export & clear" is selected). On failure the ZIP is kept in Downloads and
-the error is shown.
+Export from the popup or Options page. The default TypeScript writer creates
+a standalone KF8 book with a dated cover, a linked contents page and one
+chapter per article. It uses reflowable styles and uncompressed text. Files
+can be larger than Calibre's and page layout can differ. Keep the popup open
+until the download starts. For long exports, use the Options page.
 
-Keep the popup open until the download starts. Conversion and cleanup then
-run in the background, even if you close the popup.
+**Export** keeps the collection. **Export & clear** deletes it after the
+download succeeds (and after conversion in Calibre mode). The extension
+remembers your choice. Use **Export** to check a book on your Kindle first.
+
+In Calibre mode the extension downloads a ZIP and the native host converts it
+to `reading_list_<date>.azw3`, then deletes the ZIP. On failure the ZIP stays
+in Downloads. This mode retains the local wallpaper cover feature.
+
+`npm test` exercises the writer without Calibre. `npm run test:calibre`
+also round-trips both exporters through Calibre's EPUB output and compares
+chapter order, text, headings, links, selected layout elements and image
+counts. Fixture images use a local PNG because the corpus stores URLs.
 
 Each article is its own Kindle chapter. The section is a page break and the
 `<h1>` is the first node on that page, with nothing above it — Kindle assigns a
@@ -112,7 +124,7 @@ the in-extension reader, and already-saved articles are fixed on the next
 export. Emoji inside `pre`/`code` are left alone, and any emoji the renderer
 cannot draw stays as text rather than becoming a blank image.
 
-## Troubleshooting conversion
+## Troubleshooting optional Calibre conversion
 
 | Symptom | Likely cause | Fix |
 |---|---|---|

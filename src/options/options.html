@@ -214,14 +214,14 @@
     <header class="page-head">
       <div>
         <h1>Saved Articles</h1>
-        <p class="lede">Your local collection, ready for Calibre.</p>
+        <p class="lede"><label><input type="checkbox" id="use-calibre" /> Use installed Calibre instead of browser AZW3 export</label></p>
       </div>
       <div class="split-action">
-        <button id="export-action" disabled>Export &amp; clear</button>
+        <button id="export-action" disabled>Export</button>
         <button id="export-menu" aria-label="Choose export action" aria-expanded="false" aria-controls="export-menu-list" disabled>⌄</button>
         <div id="export-menu-list" class="export-menu" role="menu" hidden>
-          <button type="button" role="menuitemradio" data-export-action="clear" aria-checked="true">Export &amp; clear</button>
-          <button type="button" role="menuitemradio" data-export-action="export" aria-checked="false">Export</button>
+          <button type="button" role="menuitemradio" data-export-action="clear" aria-checked="false">Export &amp; clear</button>
+          <button type="button" role="menuitemradio" data-export-action="export" aria-checked="true">Export</button>
         </div>
       </div>
     </header>

@@ -1,0 +1,86 @@
+import { kindleId, writeKf8 } from './kf8';
+
+// Reflowable Kindle styles: leave body size, colors and font to the reader.
+const styles = `
+h1 { font-size: 1.7em; font-style: italic; margin: 0 0 .6em; }
+h2 { font-size: 1.35em; }
+h3 { font-size: 1.15em; }
+p, li { text-indent: 0; margin: .5em 0; }
+.meta, figcaption { font-size: .82em; }
+.article-end { text-align: center; margin-top: 3em; font-size: .75em; }
+img { max-width: 100%; height: auto; }
+img.emoji { height: 1em; vertical-align: -.15em; }
+figure { margin: 1em 0; text-align: center; }
+blockquote { margin: 1em; padding-left: .8em; border-left: 2px solid; font-style: italic; }
+pre, code { font-family: monospace; font-size: .9em; white-space: pre-wrap; word-wrap: break-word; }
+table { border-collapse: collapse; font-size: .9em; }
+th, td { border: 1px solid; padding: .25em; }`;
+
+export async function readingListCover(date: string): Promise<Uint8Array<ArrayBuffer>> {
+  const canvas = new OffscreenCanvas(600, 800);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Cover rendering unavailable');
+  ctx.fillStyle = '#faf7ef';
+  ctx.fillRect(0, 0, 600, 800);
+  ctx.fillStyle = '#171717';
+  ctx.fillRect(54, 60, 492, 6);
+  ctx.font = 'bold 24px sans-serif';
+  ctx.fillText('THE COLLECTOR', 54, 110);
+  ctx.font = 'italic 90px serif';
+  ctx.fillText('My Reading', 54, 375, 492);
+  ctx.fillText('List', 54, 470);
+  ctx.font = '32px sans-serif';
+  ctx.fillText(date, 54, 710);
+  ctx.fillRect(54, 738, 492, 2);
+  return new Uint8Array(await (await canvas.convertToBlob({ type: 'image/jpeg' })).arrayBuffer());
+}
+
+async function kindleImage(data: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+  if (data[0] === 0xff && data[1] === 0xd8 || data[0] === 0x89 && data[1] === 0x50 ||
+      data[0] === 0x47 && data[1] === 0x49) return data.slice(); // JPEG, PNG, GIF
+  const image = new Image();
+  const type = /<svg[\s>]/i.test(new TextDecoder().decode(data.subarray(0, 1024))) ? 'image/svg+xml' : '';
+  image.src = URL.createObjectURL(new Blob([data.slice()], { type }));
+  try {
+    await image.decode();
+    const scale = Math.min(1, 1600 / Math.max(image.width, image.height));
+    const canvas = new OffscreenCanvas(Math.max(1, image.width * scale), Math.max(1, image.height * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Image rendering unavailable');
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
+  } finally {
+    URL.revokeObjectURL(image.src);
+  }
+}
+
+export async function buildAzw3(html: string, files: Record<string, Uint8Array>, titles: string[],
+  title: string, cover: Uint8Array<ArrayBuffer>): Promise<Blob> {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const sections = [...doc.body.querySelectorAll(':scope > nav, :scope > section')];
+  if (!titles.length || sections.length !== titles.length + 1) throw new Error('Invalid article layout');
+  const resources = [cover];
+  const images = new Map<string, string>();
+  for (const img of doc.querySelectorAll('img')) {
+    const path = img.getAttribute('src') ?? '';
+    img.removeAttribute('srcset');
+    if (!Object.hasOwn(files, path)) {
+      img.replaceWith(img.alt);
+      continue;
+    }
+    if (!images.has(path)) {
+      const id = resources.push(await kindleImage(files[path]));
+      images.set(path, `kindle:embed:${kindleId(id)}`);
+    }
+    img.setAttribute('src', images.get(path)!);
+  }
+  const serializer = new XMLSerializer();
+  const chapters = sections.map((section, i) => {
+    if (!i) section.querySelectorAll('a').forEach((link, j) => {
+      link.setAttribute('href', `kindle:pos:fid:${kindleId(j + 1)}:off:0000000000`);
+    });
+    section.setAttribute('aid', kindleId(i * 1_000_000 + 1));
+    return { title: i ? titles[i - 1] : 'Contents', markup: serializer.serializeToString(section) };
+  });
+  return writeKf8(title, chapters, styles, resources);
+}

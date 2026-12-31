@@ -16,7 +16,6 @@ import type {
   DetectResponse,
   ExportConvertRequest,
   ExportConvertResponse,
-  ExportMode,
   ExtractResponse,
   ProgressMessage,
   SaveArticleRequest,
@@ -395,7 +394,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg && msg.type === 'export-convert') {
     const req = msg as ExportConvertRequest;
-    handleExportConvert(req.downloadId, req.mode)
+    handleExportConvert(req)
       .then(sendResponse)
       .catch((err) => sendResponse({ ok: false, message: String(err) } satisfies ExportConvertResponse));
     return true;
@@ -405,24 +404,29 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
 // The convert+cleanup half of the export pipeline lives here (not in
 // popup/options pages) so closing the popup mid-export cannot kill it. The
-// page only builds the ZIP bytes and starts the browser download — both need
+// page only builds the file and starts the browser download — both need
 // page context (URL.createObjectURL doesn't exist in workers) — then hands
 // the download id over. Everything from the wait onward is browser-level or
 // worker-safe.
 let exportInFlight = false;
 
-async function handleExportConvert(downloadId: number, mode: ExportMode): Promise<ExportConvertResponse> {
+async function handleExportConvert({ downloadId, native, mode }: ExportConvertRequest): Promise<ExportConvertResponse> {
   if (exportInFlight) return { ok: false, message: 'Export already running.' };
   exportInFlight = true;
   try {
     reportProgress('Downloading…');
     await waitForDownloadCompletion(downloadId);
-    const zipPath = await getDownloadPath(downloadId);
-    reportProgress('Converting…');
-    const result = await convertViaNativeHost(zipPath);
-    if (!result.ok) {
-      flashBadge(false);
-      return { ok: false, message: `${result.message} The ZIP is kept in Downloads.` };
+    let outputPath = await getDownloadPath(downloadId);
+    let warning: string | undefined;
+    if (native) {
+      reportProgress('Converting…');
+      const result = await convertViaNativeHost(outputPath);
+      if (!result.ok) {
+        flashBadge(false);
+        return { ok: false, message: `${result.message} The ZIP is kept in Downloads.` };
+      }
+      outputPath = result.outputPath;
+      warning = result.warning;
     }
     let cleared = false;
     // Clear only after a verified successful conversion.
@@ -431,9 +435,9 @@ async function handleExportConvert(downloadId: number, mode: ExportMode): Promis
       cleared = true;
     }
     flashBadge(true);
-    const name = result.outputPath.split('/').pop() ?? result.outputPath;
+    const name = outputPath.split(/[\\/]/).pop() ?? outputPath;
     reportProgress(`Ready: ${name}`);
-    return { ok: true, outputPath: result.outputPath, cleared, warning: result.warning };
+    return { ok: true, outputPath, cleared, warning };
   } catch (err) {
     flashBadge(false);
     return { ok: false, message: err instanceof Error ? err.message : String(err) };

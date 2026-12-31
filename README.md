@@ -39,6 +39,29 @@ Notes:
 - Or press **Ctrl+Shift+E** from any tab — same save flow, no popup needed. 
   - Remappable at `chrome://extensions/shortcuts`.
 
+## Save from Simple RSS
+
+1. Build the extension and reload the existing unpacked installation. Copy
+   The Collector's ID from `chrome://extensions` or `brave://extensions`.
+2. In the same browser profile, open [Simple RSS](https://simple-rss.chaitanyavaru.com/)
+   and connect The Collector under **Profile → Integrations** using that ID.
+3. Choose **Save to Collector** on an article. The extension opens the publisher
+   URL in a background tab, extracts the page, and closes the tab. Export to
+   Kindle as usual. Saving does not change the article's read status.
+
+The connection is local to that browser and Simple RSS account. Reconnect if
+you clear site data or the extension ID changes. Keep the unpacked extension at
+the same path to retain its ID, local collection, and native host registration.
+
+Only the deployed Simple RSS origin can request saves. Disconnecting in
+Simple RSS removes its saved ID and hides the buttons; the extension still
+trusts that origin. Page loading and image downloads each have a 20-second
+budget. Images still pending at the deadline may be unavailable offline.
+Background saves skip
+interactive widget screenshots because Chrome can only capture the visible
+tab. For pages that require interaction or sign-in, open the publisher's page
+and use the toolbar instead.
+
 ## Convert to Kindle (.azw3)
 
 Export from the popup or Options page. With the native host installed (see

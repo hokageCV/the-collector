@@ -3,11 +3,12 @@ import {
   getArticleByUrl,
   listArticles,
   saveArticle,
-  saveImage,
   type ArticleRecord,
+  type ImageRecord,
 } from './db/db';
 import { localizeImages } from './export/article-images';
 import { getDownloadPath, waitForDownloadCompletion } from './export/build-bundle';
+import { publicWebUrl, waitForTabLoad } from './external-tabs';
 import { convertViaNativeHost } from './native/convert';
 import type {
   CaptureArticleRequest,
@@ -29,6 +30,7 @@ const SCROLL_SETTLE_MS = 200;
 // Avoid flashing feedback for quick saves, while reassuring users before a
 // noticeably slow save feels unresponsive.
 const PROCESSING_TOAST_DELAY_MS = 250;
+const EXTERNAL_IMAGE_TIMEOUT_MS = 20_000;
 
 function slugify(title: string): string {
   const base = title
@@ -142,7 +144,7 @@ async function captureWidget(
 
 type WidgetRect = { x: number; y: number; width: number; height: number };
 
-async function captureArticle(tabId: number): Promise<CaptureArticleResponse> {
+async function captureArticle(tabId: number, documentId?: string): Promise<CaptureArticleResponse> {
   if (typeof tabId !== 'number') {
     return { ok: false, reason: 'missing tabId' };
   }
@@ -150,10 +152,11 @@ async function captureArticle(tabId: number): Promise<CaptureArticleResponse> {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab) return { ok: false, reason: 'tab not found' };
   const windowId = tab.windowId;
+  const target = documentId ? { tabId, documentIds: [documentId] } : { tabId };
 
   try {
     await chrome.scripting.executeScript({
-      target: { tabId },
+      target,
       files: ['content-script.js'],
     });
   } catch (err) {
@@ -163,7 +166,7 @@ async function captureArticle(tabId: number): Promise<CaptureArticleResponse> {
   let detect: DetectResponse;
   try {
     const result = await chrome.scripting.executeScript({
-      target: { tabId },
+      target,
       func: () => window.__theCollectorDetect!(),
     });
     detect = result[0].result as DetectResponse;
@@ -172,31 +175,35 @@ async function captureArticle(tabId: number): Promise<CaptureArticleResponse> {
   }
 
   const screenshots: Record<string, string> = {};
-  for (let i = 0; i < detect.widgets.length; i++) {
-    const widget = detect.widgets[i];
-    reportProgress(`Capturing widget ${i + 1} of ${detect.widgets.length}…`);
-    try {
-      const shot = await captureWidget(tabId, windowId, widget, detect.dpr);
-      if (shot) screenshots[widget.id] = shot;
-    } catch {
-      // Skip this widget; it falls back to DOMPurify's text-soup behavior.
+  // External captures use a pinned document in an inactive tab. The screenshot
+  // API would capture whichever tab is active in that window.
+  if (!documentId) {
+    for (let i = 0; i < detect.widgets.length; i++) {
+      const widget = detect.widgets[i];
+      reportProgress(`Capturing widget ${i + 1} of ${detect.widgets.length}…`);
+      try {
+        const shot = await captureWidget(tabId, windowId, widget, detect.dpr);
+        if (shot) screenshots[widget.id] = shot;
+      } catch {
+        // Skip this widget; it falls back to DOMPurify's text-soup behavior.
+      }
+      await delay(CAPTURE_SPACING_MS);
     }
-    await delay(CAPTURE_SPACING_MS);
-  }
 
-  // Restore the original scroll position after capture.
-  await chrome.scripting
-    .executeScript({
-      target: { tabId },
-      func: (s: { x: number; y: number }) => window.scrollTo(s.x, s.y),
-      args: [detect.scroll],
-    })
-    .catch(() => {});
+    // Restore the original scroll position after capture.
+    await chrome.scripting
+      .executeScript({
+        target,
+        func: (s: { x: number; y: number }) => window.scrollTo(s.x, s.y),
+        args: [detect.scroll],
+      })
+      .catch(() => {});
+  }
 
   let extract: ExtractResponse;
   try {
     const result = await chrome.scripting.executeScript({
-      target: { tabId },
+      target,
       func: (sc: Record<string, string>) => window.__theCollectorExtract!(sc),
       args: [screenshots],
     });
@@ -215,17 +222,42 @@ async function captureArticle(tabId: number): Promise<CaptureArticleResponse> {
   return { ...extract, ok: true, html: extract.html, url: extract.url };
 }
 
-async function handleSave(req: SaveArticleRequest): Promise<SaveArticleResponse> {
-  const extract = await captureArticle(req.tabId);
-  if (!extract.ok) return extract;
+type CapturedArticle = Extract<CaptureArticleResponse, { ok: true }>;
+type SaveStatus = 'saved' | 'duplicate';
+let pendingWrite = Promise.resolve();
 
-  const existing = req.overwriteId ? await getArticleByUrl(extract.url) : undefined;
-  const articleId = req.overwriteId ?? existing?.id ?? crypto.randomUUID();
-
-  const html = await localizeImages(extract.html, extract.images ?? [], (image) =>
-    saveImage({ ...image, article_id: articleId }),
+async function persistArticle(
+  extract: CapturedArticle,
+  { overwriteId, external }: { overwriteId?: string; external?: boolean },
+): Promise<{ articleId: string; status: SaveStatus }> {
+  const articleId = overwriteId ?? crypto.randomUUID();
+  const images: ImageRecord[] = [];
+  const imageUrls = extract.images ?? [];
+  const html = await localizeImages(
+    extract.html,
+    external ? imageUrls.filter(publicWebUrl) : imageUrls,
+    (image) => { images.push({ ...image, article_id: articleId }); },
+    external ? { redirect: 'error', signal: AbortSignal.timeout(EXTERNAL_IMAGE_TIMEOUT_MS) } : undefined,
   );
 
+  // Check and write in the same queue so concurrent captures, including
+  // different URLs that redirect to one article, cannot both save it.
+  const write = pendingWrite.then(() =>
+    writeArticle({ ...extract, html }, images, articleId, { overwriteId, external }),
+  );
+  pendingWrite = write.then(() => {}, () => {});
+  return write;
+}
+
+async function writeArticle(
+  extract: CapturedArticle,
+  images: ImageRecord[],
+  articleId: string,
+  { overwriteId, external }: { overwriteId?: string; external?: boolean },
+): Promise<{ articleId: string; status: SaveStatus }> {
+  const existing = await getArticleByUrl(extract.url);
+  if (existing && external) return { articleId: existing.id, status: 'duplicate' };
+  if (existing && !overwriteId) throw new Error('Article already saved');
   const articles = await listArticles();
   let slug: string;
   let order: number;
@@ -243,14 +275,110 @@ async function handleSave(req: SaveArticleRequest): Promise<SaveArticleResponse>
     title: extract.title,
     byline: extract.byline ?? null,
     excerpt: extract.excerpt ?? null,
-    html,
+    html: extract.html,
     slug,
     saved_at: Date.now(),
     order_index: order,
   };
-  await saveArticle(record);
+  await saveArticle(record, images);
+  return { articleId, status: 'saved' };
+}
+
+async function handleSave(req: SaveArticleRequest): Promise<SaveArticleResponse> {
+  const extract = await captureArticle(req.tabId);
+  if (!extract.ok) return extract;
+  const { articleId } = await persistArticle(extract, { overwriteId: req.overwriteId });
   return { ok: true, articleId };
 }
+
+const SIMPLE_RSS_ORIGIN = 'https://simple-rss.chaitanyavaru.com';
+type ExternalSaveResponse = { ok: true; status: SaveStatus } | { ok: false; reason: string };
+const externalSaves = new Map<string, Promise<ExternalSaveResponse>>();
+
+async function captureExternalArticle(url: string): Promise<CaptureArticleResponse> {
+  let tabId: number | undefined;
+  try {
+    ({ id: tabId } = await chrome.tabs.create({ url, active: false }));
+    if (tabId === undefined) return { ok: false, reason: 'Could not open page' };
+    const load = await waitForTabLoad(tabId);
+    if (load === 'timeout') return { ok: false, reason: 'Page load timed out' };
+    if (load === 'closed') return { ok: false, reason: 'Page was closed' };
+
+    const tab = await chrome.tabs.get(tabId);
+    if (!publicWebUrl(tab.url) || (tab.pendingUrl && !publicWebUrl(tab.pendingUrl))) {
+      return { ok: false, reason: 'Invalid destination URL' };
+    }
+    // Validate the document itself and pin all subsequent scripts to it so a
+    // navigation between validation and capture cannot switch the target.
+    const [document] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => location.href,
+    });
+    if (!document?.documentId || !publicWebUrl(document.result)) {
+      return { ok: false, reason: 'Invalid destination URL' };
+    }
+    const extract = await captureArticle(tabId, document.documentId);
+    if (!extract.ok) return { ok: false, reason: 'Could not capture article' };
+    const destination = publicWebUrl(extract.url);
+    if (!destination) return { ok: false, reason: 'Invalid destination URL' };
+    return { ...extract, url: destination.href };
+  } catch {
+    return { ok: false, reason: 'Could not capture article' };
+  } finally {
+    if (tabId !== undefined) await chrome.tabs.remove(tabId).catch(() => {});
+  }
+}
+
+async function saveExternalArticle(url: string): Promise<ExternalSaveResponse> {
+  try {
+    if (await getArticleByUrl(url)) return { ok: true, status: 'duplicate' };
+    const extract = await captureExternalArticle(url);
+    if (!extract.ok) return extract;
+    const { status } = await persistArticle(extract, { external: true });
+    return { ok: true, status };
+  } catch {
+    return { ok: false, reason: 'Could not save article' };
+  }
+}
+
+async function handleExternalSave(input: unknown): Promise<ExternalSaveResponse> {
+  const url = publicWebUrl(input);
+  if (!url) return { ok: false, reason: 'Invalid article URL' };
+
+  const inFlight = externalSaves.get(url.href);
+  if (inFlight) {
+    const result = await inFlight;
+    return result.ok ? { ok: true, status: 'duplicate' } : result;
+  }
+
+  const save = saveExternalArticle(url.href);
+  externalSaves.set(url.href, save);
+  try {
+    return await save;
+  } finally {
+    externalSaves.delete(url.href);
+  }
+}
+
+chrome.runtime.onMessageExternal.addListener((msg, sender, sendResponse) => {
+  if (sender.frameId !== 0 || sender.origin !== SIMPLE_RSS_ORIGIN ||
+      publicWebUrl(sender.url)?.origin !== SIMPLE_RSS_ORIGIN) {
+    sendResponse({ ok: false, reason: 'Unauthorized sender' });
+    return false;
+  }
+  if (msg?.type === 'ping') {
+    sendResponse({ ok: true });
+    return false;
+  }
+  if (msg?.type === 'save-url') {
+    handleExternalSave(msg.url).then(sendResponse, () => {
+      sendResponse({ ok: false, reason: 'Could not save article' });
+    });
+    return true;
+  }
+  sendResponse({ ok: false, reason: 'Unsupported message' });
+  return false;
+});
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === 'save') {

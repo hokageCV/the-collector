@@ -21,15 +21,20 @@ export interface ArticleImage {
   mime_type: string;
 }
 
-async function fetchImage(url: string): Promise<{ blob: Blob; mime: string }> {
-  const resp = await fetch(url, { credentials: 'omit' });
+async function fetchImage(
+  url: string,
+  options: Pick<RequestInit, 'redirect' | 'signal'>,
+): Promise<{ blob: Blob; mime: string }> {
+  const resp = await fetch(url, { credentials: 'omit', ...options });
   if (!resp.ok) throw new Error(`fetch failed: ${resp.status}`);
   const blob = await resp.blob();
+  options.signal?.throwIfAborted();
   const mime = blob.type || 'image/jpeg';
 
   try {
     const bitmap = await createImageBitmap(blob);
     try {
+      options.signal?.throwIfAborted();
       if (bitmap.width > MAX_IMAGE_WIDTH) {
         const scale = MAX_IMAGE_WIDTH / bitmap.width;
         const canvas = new OffscreenCanvas(MAX_IMAGE_WIDTH, Math.round(bitmap.height * scale));
@@ -66,24 +71,48 @@ export async function localizeImages(
   html: string,
   urls: string[],
   keepImage: (image: ArticleImage) => void | Promise<unknown>,
+  options: { redirect?: RequestRedirect; signal?: AbortSignal } = {},
 ): Promise<string> {
   const replacements = new Map<string, string>();
-  for (const url of urls) {
-    const keep = async ({ blob, mime }: { blob: Blob; mime: string }) => {
-      const key = crypto.randomUUID();
-      await keepImage({ key, original_src: url, blob, mime_type: mime });
-      replacements.set(url, imagePath(key, mime));
-    };
-    try {
-      await keep(await fetchImage(url));
-    } catch {
+  const { signal } = options;
+
+  async function localize() {
+    for (const url of urls) {
+      if (signal?.aborted) break;
+      const keep = async ({ blob, mime }: { blob: Blob; mime: string }) => {
+        if (signal?.aborted) return;
+        const key = crypto.randomUUID();
+        await keepImage({ key, original_src: url, blob, mime_type: mime });
+        replacements.set(url, imagePath(key, mime));
+      };
       try {
-        await keep(await makePlaceholderImage());
+        await keep(await fetchImage(url, options));
       } catch {
-        // Leave the original URL if even the placeholder cannot be kept.
+        if (signal?.aborted) break;
+        try {
+          await keep(await makePlaceholderImage());
+        } catch {
+          // Leave the original URL if even the placeholder cannot be kept.
+        }
       }
     }
   }
+
+  if (!signal) {
+    await localize();
+  } else if (!signal.aborted) {
+    // Fetch observes the signal, but image decoding and resizing cannot be
+    // canceled. Return the completed replacements even if either is pending.
+    let onAbort!: () => void;
+    const deadline = new Promise<void>((resolve) => { onAbort = resolve; });
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      await Promise.race([localize(), deadline]);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+
   for (const [url, local] of replacements) {
     // Serialized attributes may escape ampersands.
     html = html.split(url.replace(/&/g, '&amp;')).join(local);

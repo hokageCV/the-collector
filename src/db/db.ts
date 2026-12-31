@@ -61,18 +61,28 @@ async function runTx<T>(
 ): Promise<T> {
   const db = await openDB();
   const tx = db.transaction(stores, mode);
-  let result: T;
-  const done = new Promise<T>((resolve, reject) => {
-    tx.oncomplete = () => resolve(result);
-    tx.onerror = () => reject(tx.error);
+  const done = new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error);
   });
-  result = await fn(tx);
-  return done;
+  try {
+    const [result] = await Promise.all([fn(tx), done]);
+    return result;
+  } catch (error) {
+    try {
+      tx.abort();
+    } catch {
+      // An IndexedDB request failure may already have aborted the transaction.
+    }
+    await done.catch(() => {});
+    throw error;
+  }
 }
 
-export function saveArticle(article: ArticleRecord): Promise<IDBValidKey> {
-  return runTx([ARTICLES], 'readwrite', (tx) => {
+export function saveArticle(article: ArticleRecord, images: ImageRecord[]): Promise<IDBValidKey> {
+  return runTx([ARTICLES, IMAGES], 'readwrite', (tx) => {
+    const imageStore = tx.objectStore(IMAGES);
+    for (const image of images) imageStore.put(image);
     return reqToPromise(tx.objectStore(ARTICLES).put(article));
   });
 }
@@ -128,12 +138,6 @@ export async function clearArticles(): Promise<void> {
   await runTx([ARTICLES, IMAGES], 'readwrite', (tx) => {
     tx.objectStore(ARTICLES).clear();
     tx.objectStore(IMAGES).clear();
-  });
-}
-
-export function saveImage(image: ImageRecord): Promise<IDBValidKey> {
-  return runTx([IMAGES], 'readwrite', (tx) => {
-    return reqToPromise(tx.objectStore(IMAGES).put(image));
   });
 }
 

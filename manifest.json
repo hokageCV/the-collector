@@ -11,6 +11,9 @@
   "description": "Extract, sanitize, and store blog articles locally; export an HTML+images bundle for Calibre.",
   "permissions": ["activeTab", "scripting", "storage", "downloads", "nativeMessaging"],
   "host_permissions": ["<all_urls>"],
+  "externally_connectable": {
+    "matches": ["https://simple-rss.chaitanyavaru.com/*"]
+  },
   "background": {
     "service_worker": "background.js",
     "type": "module"

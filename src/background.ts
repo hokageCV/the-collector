@@ -1,5 +1,5 @@
 import {
-  clearArticles,
+  clearExportedArticles,
   getArticleByUrl,
   listArticles,
   saveArticle,
@@ -410,7 +410,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 // worker-safe.
 let exportInFlight = false;
 
-async function handleExportConvert({ downloadId, native, mode }: ExportConvertRequest): Promise<ExportConvertResponse> {
+async function handleExportConvert({ downloadId, native, mode, snapshot }: ExportConvertRequest): Promise<ExportConvertResponse> {
   if (exportInFlight) return { ok: false, message: 'Export already running.' };
   exportInFlight = true;
   try {
@@ -431,7 +431,7 @@ async function handleExportConvert({ downloadId, native, mode }: ExportConvertRe
     let cleared = false;
     // Clear only after a verified successful conversion.
     if (mode === 'clear') {
-      await clearArticles();
+      await clearExportedArticles(snapshot);
       cleared = true;
     }
     flashBadge(true);

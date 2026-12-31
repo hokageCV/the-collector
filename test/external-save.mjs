@@ -98,7 +98,6 @@ globalThis.chrome = {
 globalThis.collectorTestDb = {
   getArticleByUrl: async (url) => articles.get(url),
   listArticles: async () => [...articles.values()],
-  clearArticles: async () => articles.clear(),
   async saveArticle(article, images) {
     if (failWrite) throw new Error('secret database error');
     const existing = articles.get(article.url);
@@ -121,7 +120,7 @@ const { outputFiles } = await build({
     setup(plugin) {
       plugin.onResolve({ filter: /^\.\/db\/db$/ }, () => ({ path: 'db', namespace: 'test' }));
       plugin.onLoad({ filter: /^db$/, namespace: 'test' }, () => ({
-        contents: 'export const { getArticleByUrl, listArticles, saveArticle, clearArticles } = globalThis.collectorTestDb;',
+        contents: 'export const { getArticleByUrl, listArticles, saveArticle, clearExportedArticles } = globalThis.collectorTestDb;',
       }));
     },
   }],

@@ -1,3 +1,4 @@
+import type { ExportConvertRequest, ExportConvertResponse, ExportMode } from '../messages';
 import { buildAzw3, readingListCover } from './azw3';
 import { zipSync } from 'fflate';
 import { listArticles, getImagesForArticle } from '../db/db';
@@ -236,10 +237,11 @@ ${sections}
  */
 export async function startBundleDownload(
   current?: CurrentArticleBundle,
-): Promise<{ downloadId: number; native: boolean; revokeUrl: () => void }> {
+) {
+  const saved = current ? [] : await listArticles();
   const articles = current
     ? [{ ...current, slug: 'article', loadImages: async () => current.images }]
-    : (await listArticles()).map((article) => ({
+    : saved.map((article) => ({
         ...article,
         savedLabel: new Date(article.saved_at).toLocaleDateString(),
         loadImages: () => getImagesForArticle(article.id),
@@ -253,9 +255,22 @@ export async function startBundleDownload(
       filename,
       saveAs: false,
     });
-    return { downloadId, native, revokeUrl: () => URL.revokeObjectURL(url) };
+    const snapshot = saved.map(({ id, revision }) => ({ id, revision }));
+    return { downloadId, native, snapshot, revokeUrl: () => URL.revokeObjectURL(url) };
   } catch (err) {
     URL.revokeObjectURL(url);
     throw err;
   }
+}
+
+export function exportToBackground(
+  { downloadId, native, snapshot }: Awaited<ReturnType<typeof startBundleDownload>>,
+  mode: ExportMode,
+): Promise<ExportConvertResponse> {
+  const request: ExportConvertRequest = { type: 'export-convert', downloadId, native, mode, snapshot };
+  return new Promise(resolve => {
+    chrome.runtime.sendMessage(request, (resp: ExportConvertResponse) => {
+      resolve(resp ?? { ok: false, message: chrome.runtime.lastError?.message ?? 'no response' });
+    });
+  });
 }

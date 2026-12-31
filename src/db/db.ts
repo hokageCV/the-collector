@@ -7,6 +7,7 @@ export interface ArticleRecord {
   html: string;
   slug: string;
   saved_at: number;
+  revision?: string; // Absent on articles saved before revision tracking.
   order_index: number;
 }
 
@@ -83,7 +84,7 @@ export function saveArticle(article: ArticleRecord, images: ImageRecord[]): Prom
   return runTx([ARTICLES, IMAGES], 'readwrite', (tx) => {
     const imageStore = tx.objectStore(IMAGES);
     for (const image of images) imageStore.put(image);
-    return reqToPromise(tx.objectStore(ARTICLES).put(article));
+    return reqToPromise(tx.objectStore(ARTICLES).put({ ...article, revision: crypto.randomUUID() }));
   });
 }
 
@@ -118,26 +119,34 @@ export async function updateOrder(updates: { id: string; order_index: number }[]
   });
 }
 
-export async function deleteArticle(id: string): Promise<void> {
-  await runTx([ARTICLES, IMAGES], 'readwrite', async (tx) => {
-    tx.objectStore(ARTICLES).delete(id);
-    const imgStore = tx.objectStore(IMAGES);
-    const index = imgStore.index('article_id');
-    const cursorReq = index.openCursor(IDBKeyRange.only(id));
-    cursorReq.onsuccess = () => {
-      const cursor = cursorReq.result;
-      if (cursor) {
-        cursor.delete();
-        cursor.continue();
-      }
-    };
-  });
+function removeArticle(tx: IDBTransaction, id: string): void {
+  tx.objectStore(ARTICLES).delete(id);
+  const cursorReq = tx.objectStore(IMAGES).index('article_id').openCursor(IDBKeyRange.only(id));
+  cursorReq.onsuccess = () => {
+    const cursor = cursorReq.result;
+    if (cursor) {
+      cursor.delete();
+      cursor.continue();
+    }
+  };
 }
 
-export async function clearArticles(): Promise<void> {
-  await runTx([ARTICLES, IMAGES], 'readwrite', (tx) => {
-    tx.objectStore(ARTICLES).clear();
-    tx.objectStore(IMAGES).clear();
+export function deleteArticle(id: string): Promise<void> {
+  return runTx([ARTICLES, IMAGES], 'readwrite', tx => removeArticle(tx, id));
+}
+
+export type ExportedArticle = Pick<ArticleRecord, 'id' | 'revision'>;
+
+// Compare and delete in one transaction so a concurrent save cannot slip between them.
+export function clearExportedArticles(snapshot: ExportedArticle[]): Promise<void> {
+  return runTx([ARTICLES, IMAGES], 'readwrite', tx => {
+    for (const { id, revision } of snapshot) {
+      const request = tx.objectStore(ARTICLES).get(id);
+      request.onsuccess = () => {
+        const current: ArticleRecord | undefined = request.result;
+        if (current && current.revision === revision) removeArticle(tx, id);
+      };
+    }
   });
 }
 

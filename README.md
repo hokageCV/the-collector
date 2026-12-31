@@ -74,7 +74,7 @@ chapter per article. It uses reflowable styles and uncompressed text. Files
 can be larger than Calibre's and page layout can differ. Keep the popup open
 until the download starts. For long exports, use the Options page.
 
-**Export** keeps the collection. **Export & clear** deletes it after the
+**Export** keeps the collection. **Export & clear** removes only unchanged exported articles after the
 download succeeds (and after conversion in Calibre mode). The extension
 remembers your choice. Use **Export** to check a book on your Kindle first.
 

@@ -9,7 +9,7 @@
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist",
-    "test": "npm run build && node test/run.mjs && node test/emoji.mjs && node test/article-section.mjs && node test/azw3.mjs && node --test test/external-save.mjs",
+    "test": "npm run build && node test/run.mjs && node test/emoji.mjs && node test/article-section.mjs && node test/azw3.mjs && node --test test/external-save.mjs test/export-clear.mjs",
     "test:calibre": "npm run build && node test/azw3.mjs --compare",
     "test:update": "npm run build && node test/run.mjs --update"
   },
@@ -24,6 +24,7 @@
     "@types/node": "^22.20.1",
     "@types/sortablejs": "^1.15.9",
     "esbuild": "^0.23.0",
+    "fake-indexeddb": "^6.2.9",
     "jsdom": "^31.0.0",
     "typescript": "^5.5.0"
   }

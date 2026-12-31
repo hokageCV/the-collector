@@ -1,6 +1,6 @@
 import { listArticles, deleteArticle, updateOrder, type ArticleRecord } from '../db/db';
-import { startBundleDownload } from '../export/build-bundle';
-import type { ExportConvertResponse, ExportMode, ProgressMessage } from '../messages';
+import { startBundleDownload, exportToBackground } from '../export/build-bundle';
+import type { ExportMode, ProgressMessage } from '../messages';
 
 const listEl = document.getElementById('list') as HTMLUListElement;
 const exportActionBtn = document.getElementById('export-action') as HTMLButtonElement;
@@ -19,14 +19,6 @@ chrome.runtime.onMessage.addListener((msg: ProgressMessage) => {
     setStatus(msg.text);
   }
 });
-
-function exportToBackground(downloadId: number, native: boolean, mode: ExportMode): Promise<ExportConvertResponse> {
-  return new Promise((resolve) => {
-    chrome.runtime.sendMessage({ type: 'export-convert', downloadId, native, mode }, (resp: ExportConvertResponse) => {
-      resolve(resp ?? { ok: false, message: chrome.runtime.lastError?.message ?? 'no response' });
-    });
-  });
-}
 
 let dragId: string | null = null;
 type ExportAction = ExportMode;
@@ -146,12 +138,12 @@ async function runExport(): Promise<void> {
   try {
     const started = await startBundleDownload();
     revokeUrl = started.revokeUrl;
-    const res = await exportToBackground(started.downloadId, started.native, exportAction);
+    const res = await exportToBackground(started, exportAction);
     if (res.ok) {
       const name = res.outputPath?.split('/').pop() ?? res.outputPath ?? '';
       const suffix = res.warning ? ` ${res.warning}` : '';
       // The worker clears the collection only after successful conversion.
-      setStatus(res.cleared ? `Ready: ${name} (collection cleared).${suffix}` : `Ready: ${name}${suffix}`);
+      setStatus(res.cleared ? `Ready: ${name} (exported articles cleared).${suffix}` : `Ready: ${name}${suffix}`);
     } else {
       const message = `Export failed: ${res.message ?? 'unknown error'}`;
       setStatus(message);

@@ -1,3 +1,5 @@
+import type { ExportedArticle } from './db/db';
+
 export interface WidgetRect {
   x: number;
   y: number;
@@ -67,6 +69,7 @@ export interface ExportConvertRequest {
   /** chrome.downloads id started by the page (blob download survives page death). */
   downloadId: number;
   native: boolean;
+  snapshot: ExportedArticle[];
   mode: ExportMode;
 }
 

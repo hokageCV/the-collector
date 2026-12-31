@@ -1,11 +1,10 @@
 import Sortable from 'sortablejs';
 import { getArticleByUrl, listArticles, deleteArticle, updateOrder } from '../db/db';
 import { localizeImages, type ArticleImage } from '../export/article-images';
-import { startBundleDownload } from '../export/build-bundle';
+import { startBundleDownload, exportToBackground } from '../export/build-bundle';
 import type {
   CaptureArticleRequest,
   CaptureArticleResponse,
-  ExportConvertResponse,
   ExportMode,
   ProgressMessage,
   SaveArticleResponse,
@@ -220,14 +219,6 @@ function closeExportMenu(): void {
   exportMenuBtn.setAttribute('aria-expanded', 'false');
 }
 
-function exportToBackground(downloadId: number, native: boolean, mode: ExportMode): Promise<ExportConvertResponse> {
-  return new Promise((resolve) => {
-    chrome.runtime.sendMessage({ type: 'export-convert', downloadId, native, mode }, (resp: ExportConvertResponse) => {
-      resolve(resp ?? { ok: false, message: chrome.runtime.lastError?.message ?? 'no response' });
-    });
-  });
-}
-
 async function startCurrentArticleDownload(): ReturnType<typeof startBundleDownload> {
   const tab = await getActiveTab();
   if (typeof tab?.id !== 'number' || !tab.url) throw new Error('No active tab.');
@@ -262,12 +253,12 @@ async function runExport(source: 'current' | 'collection'): Promise<void> {
   try {
     const started = source === 'current' ? await startCurrentArticleDownload() : await startBundleDownload();
     revokeUrl = started.revokeUrl;
-    const res = await exportToBackground(started.downloadId, started.native, mode);
+    const res = await exportToBackground(started, mode);
     if (res.ok) {
       const name = res.outputPath?.split('/').pop() ?? res.outputPath ?? '';
       const suffix = res.warning ? ` ${res.warning}` : '';
       setStatus(
-        res.cleared ? `Ready: ${name} (collection cleared).${suffix}` : `Ready: ${name}${suffix}`,
+        res.cleared ? `Ready: ${name} (exported articles cleared).${suffix}` : `Ready: ${name}${suffix}`,
         'success',
       );
     } else {

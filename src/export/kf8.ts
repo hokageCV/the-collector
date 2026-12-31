@@ -24,47 +24,82 @@ function vint(n: number): Bytes {
 }
 
 interface Entry { key: string; values: number[] }
-// Each TAGX tuple specifies field id, arity and mask in the entry control byte.
-// A -1 entry value references the corresponding label in the CNCX string pool.
-function index(tags: number[][], control: number, rows: Entry[], labels: string[] = []): Bytes[] {
+// INDX positions are 16-bit offsets. Leave the same 1 KiB margin as KindleGen.
+const recordLimit = 0x10000 - 1024;
+const indexHeaderSize = 192;
+
+function labelPool(labels: string[]) {
+  const records: Bytes[] = [];
   const strings: Bytes[] = [];
   let size = 0;
   const offsets = labels.map(label => {
-    const text = utf8(label), length = vint(text.length);
-    strings.push(length, text);
-    const offset = size;
-    size += length.length + text.length;
+    const text = utf8(label);
+    const entry = join([vint(text.length), text]);
+    if (entry.length > recordLimit) throw new Error('An article title exceeds the Kindle record limit.');
+    if (size + entry.length > recordLimit) {
+      records.push(align(join(strings)));
+      strings.length = size = 0;
+    }
+    // CNCX addresses are a record number in the high 16 bits and a local offset.
+    const offset = records.length * 0x10000 + size;
+    strings.push(entry);
+    size += entry.length;
     return offset;
   });
+  if (size) records.push(align(join(strings)));
+  return { records, offsets };
+}
+
+// The master index lists each block's last key and row count. Both the master
+// and data blocks use IDXT to locate their variable-length entries.
+function indexBlock(entries: Bytes[], master?: { tagx: Bytes; total: number; pools: number }): Bytes {
+  const header = new Uint8Array(indexHeaderSize);
+  const tags = master?.tagx ?? bytes();
+  let cursor = header.length + tags.length;
+  const offsets = entries.map(entry => {
+    const offset = short(cursor);
+    cursor += entry.length;
+    return offset;
+  });
+  const body = align(join(entries));
+  const idxt = header.length + tags.length + body.length;
+  header.set(utf8('INDX'));
+  if (master) {
+    header.set(words(header.length, 0, 0, 2, idxt, entries.length, 65001, -1, master.total), 4);
+    header.set(words(master.pools), 52);
+    header.set(words(header.length), 180);
+  } else {
+    header.set(words(header.length, 0, 1, 0, idxt, entries.length, -1, -1), 4);
+  }
+  const record = align(join([header, tags, body, utf8('IDXT'), ...offsets]));
+  if (record.length > 0x10000) throw new Error('Kindle index too large. Export a smaller collection.');
+  return record;
+}
+
+// Each TAGX tuple specifies field id, arity and mask in the entry control byte.
+// A -1 entry value references the corresponding label in the CNCX string pool.
+function index(tags: number[][], control: number, rows: Entry[], labels: string[] = []): Bytes[] {
+  const pool = labelPool(labels);
   const fields = tags.map(([id, count, mask]) => bytes(id, count, mask, 0));
   const tagx = join([utf8('TAGX'), words(16 + fields.length * 4, 1), ...fields, words(1)]);
-  const keys = rows.map(({ key }) => join([bytes(key.length), utf8(key)]));
-  const entries: Bytes[] = [], positions: Bytes[] = [];
-  let cursor = 192;
-  rows.forEach(({ values }, i) => {
-    const entry = join([keys[i], bytes(control), ...values.map(v => vint(v === -1 ? offsets[i] : v))]);
-    positions.push(short(cursor));
+  const blocks: Bytes[] = [], geometry: Bytes[] = [], entries: Bytes[] = [];
+  let size = 0;
+  function flush(last: Entry) {
+    geometry.push(join([bytes(last.key.length), utf8(last.key), short(entries.length)]));
+    blocks.push(indexBlock(entries));
+    entries.length = size = 0;
+  }
+  rows.forEach(({ key, values }, i) => {
+    const entry = join([bytes(key.length), utf8(key), bytes(control),
+      ...values.map(v => vint(v === -1 ? pool.offsets[i] : v))]);
+    const cost = entry.length + 2; // Include its IDXT offset.
+    if (indexHeaderSize + size + cost > recordLimit) flush(rows[i - 1]);
     entries.push(entry);
-    cursor += entry.length;
+    size += cost;
   });
-  // One data record and at most one CNCX string pool per index.
-  if (cursor > 65532 || size > 65532) throw new Error('Too many chapters or long titles. Export a smaller collection.');
-  const data = align(join(entries));
-  const last = align(join([keys[keys.length - 1], short(rows.length)]));
-  const header = new Uint8Array(192);
-  header.set(utf8('INDX'));
-  header.set(words(192, 0, 0, 2, 192 + tagx.length + last.length, 1, 65001, -1, rows.length), 4);
-  header.set(words(Number(size > 0)), 52);
-  header.set(words(192), 180);
-  const block = new Uint8Array(192);
-  block.set(utf8('INDX'));
-  block.set(words(192, 0, 1, 0, 192 + data.length, rows.length, -1, -1), 4);
-  const records = [
-    align(join([header, tagx, last, utf8('IDXT'), short(192 + tagx.length)])),
-    align(join([block, data, utf8('IDXT'), ...positions])),
-  ];
-  if (size) records.push(align(join(strings)));
-  return records;
+  flush(rows[rows.length - 1]);
+  const header = indexBlock(geometry, { tagx, total: rows.length, pools: pool.records.length });
+  return [header, ...blocks, ...pool.records];
 }
 
 function database(records: Bytes[]): Blob {

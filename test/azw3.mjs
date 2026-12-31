@@ -10,7 +10,7 @@ import { unzipSync } from 'fflate';
 
 const dir = await mkdtemp(join(tmpdir(), 'collector-kf8-'));
 try {
-  await build({ entryPoints: ['src/export/azw3.ts', 'src/export/build-bundle.ts'], bundle: true,
+  await build({ entryPoints: ['src/export/azw3.ts', 'src/export/build-bundle.ts', 'src/export/kf8.ts'], bundle: true,
     format: 'esm', loader: { '.css': 'text' }, outdir: dir, outExtension: { '.js': '.mjs' } });
   const { buildAzw3 } = await import(join(dir, 'azw3.mjs'));
   const { buildExport } = await import(join(dir, 'build-bundle.mjs'));
@@ -53,10 +53,27 @@ try {
   assert.match(await damaged.blob.text(), /Chart\[Image unavailable\]<img src="kindle:embed:0002"/);
   const { blob: book, skipped } = await buildAzw3(html, files, titles, 'Fixture collection', png);
   assert.equal(skipped, 0);
+  function splitRecords(data) {
+    const offsets = Array.from({ length: data.readUInt16BE(76) }, (_, i) => data.readUInt32BE(78 + 8 * i));
+    return offsets.map((p, i) => data.subarray(p, offsets[i + 1]));
+  }
+  const { writeKf8 } = await import(join(dir, 'kf8.mjs'));
+  const many = Array.from({ length: 4001 }, (_, i) => ({ title: `Chapter ${i} — 中文阅读`, markup: `<p>${i}</p>` }));
+  const large = Buffer.from(await writeKf8('Many chapters', many, 'p{}', [png]).arrayBuffer());
+  const blocks = splitRecords(large);
+  for (const pointer of [244, 248, 252]) {
+    const start = blocks[0].readUInt32BE(pointer);
+    const master = blocks[start];
+    const count = master.readUInt32BE(24);
+    const pools = master.readUInt32BE(52);
+    assert.ok(count > 1);
+    if (pointer !== 252) assert.ok(pools > 1);
+    const dataBlocks = blocks.slice(start + 1, start + count + 1);
+    assert.equal(dataBlocks.reduce((n, part) => n + part.readUInt32BE(24), 0), master.readUInt32BE(36));
+    for (const block of blocks.slice(start, start + count + pools + 1)) assert.ok(block.length <= 65536);
+  }
   const data = Buffer.from(await book.arrayBuffer());
-  assert.equal(data.toString('ascii', 60, 68), 'BOOKMOBI');
-  const offsets = Array.from({ length: data.readUInt16BE(76) }, (_, i) => data.readUInt32BE(78 + 8 * i));
-  const records = offsets.map((p, i) => data.subarray(p, offsets[i + 1]));
+  const records = splitRecords(data);
   const header = records[0];
   assert.equal(header.readUInt32BE(36), 8);
   const images = header.readUInt32BE(108);

@@ -10,7 +10,7 @@ import { unzipSync } from 'fflate';
 
 const dir = await mkdtemp(join(tmpdir(), 'collector-kf8-'));
 try {
-  await build({ entryPoints: ['src/export/azw3.ts', 'src/export/build-bundle.ts', 'src/export/kf8.ts'], bundle: true,
+  await build({ entryPoints: ['src/export/azw3.ts', 'src/export/build-bundle.ts', 'src/export/kf8.ts', 'src/export/kf8-chapter.ts'], bundle: true,
     format: 'esm', loader: { '.css': 'text' }, outdir: dir, outExtension: { '.js': '.mjs' } });
   const { buildAzw3 } = await import(join(dir, 'azw3.mjs'));
   const { buildExport } = await import(join(dir, 'build-bundle.mjs'));
@@ -58,7 +58,38 @@ try {
     return offsets.map((p, i) => data.subarray(p, offsets[i + 1]));
   }
   const { writeKf8 } = await import(join(dir, 'kf8.mjs'));
-  const many = Array.from({ length: 4001 }, (_, i) => ({ title: `Chapter ${i} — 中文阅读`, markup: `<p>${i}</p>` }));
+  const { prepareChapter } = await import(join(dir, 'kf8-chapter.mjs'));
+  const longText = '📚文本é & < >'.repeat(5000);
+  const section = window.document.createElement('section');
+  section.innerHTML = '<h1>Long</h1><div><pre></pre><p>After</p></div><p>End</p>';
+  section.querySelector('pre').textContent = longText;
+  const long = prepareChapter(section, 'Long', 1);
+  assert.ok(long.fragments.length > 10);
+  let rebuilt = Buffer.from(long.skeleton);
+  for (const { position, data } of long.fragments) {
+    assert.ok(data.length > 0 && data.length <= 8192);
+    const part = new TextDecoder('utf-8', { fatal: true }).decode(data);
+    assert.doesNotMatch(part, /&[^;<>]*$/);
+    rebuilt = Buffer.concat([rebuilt.subarray(0, position), data, rebuilt.subarray(position)]);
+  }
+  const reconstructed = new JSDOM(rebuilt.toString(), { contentType: 'application/xml' });
+  assert.equal(reconstructed.window.document.querySelector('section').textContent, section.textContent);
+  // Long titles force the contents page itself to span several fragments.
+  // The second article must skip every fragment of both the TOC and article one.
+  const label = 'Contents '.repeat(1100);
+  const nav = `<nav><a>${label}</a><a>Next</a></nav>`;
+  const linked = await buildAzw3(`${nav}${section.outerHTML}<section>Next</section>`,
+    {}, ['Long', 'Next'], 'Links', png);
+  const hrefs = [...(await linked.blob.text()).matchAll(/kindle:pos:fid:([A-V0-9]+):off:/g)]
+    .map(match => parseInt(match[1], 32));
+  assert.equal(hrefs.length, 2);
+  assert.ok(hrefs[0] > 1);
+  assert.equal(hrefs[1] - hrefs[0], long.fragments.length);
+  const para = window.document.createElement('p');
+  const many = Array.from({ length: 4001 }, (_, i) => {
+    para.textContent = String(i);
+    return prepareChapter(para, `Chapter ${i} — 中文阅读`, i);
+  });
   const large = Buffer.from(await writeKf8('Many chapters', many, 'p{}', [png]).arrayBuffer());
   const blocks = splitRecords(large);
   for (const pointer of [244, 248, 252]) {
@@ -81,7 +112,8 @@ try {
   assert.deepEqual(records[images + 1], png);
   const text = Buffer.concat(records.slice(1, 1 + header.readUInt16BE(8)).map((r, i) =>
     r.subarray(0, Math.min(4096, header.readUInt32BE(4) - 4096 * i)))).toString();
-  assert.equal(text.match(/<section /g).length, articles.length);
+  // Articles may themselves contain nested sections. Count logical chapters.
+  assert.equal(records[header.readUInt32BE(244)].readUInt32BE(36), articles.length);
   assert.equal(text.match(/kindle:pos:fid:/g).length, articles.length);
   const placements = html.match(/<img\b/g).length;
   assert.equal(text.match(/kindle:embed:0002/g).length, placements);

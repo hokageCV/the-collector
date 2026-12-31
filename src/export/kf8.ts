@@ -1,3 +1,5 @@
+import type { prepareChapter } from './kf8-chapter';
+
 // Standalone KF8 (BOOKMOBI). All offsets are byte offsets, all integers big-endian.
 const encoder = new TextEncoder();
 const utf8 = (s: string) => encoder.encode(s);
@@ -121,33 +123,37 @@ function database(records: Bytes[]): Blob {
   return new Blob([header, ...directory, short(0), ...records], { type: 'application/vnd.amazon.mobi8-ebook' });
 }
 
-export const kindleId = (n: number) => n.toString(32).toUpperCase().padStart(4, '0');
-interface Chapter { title: string; markup: string }
+type Chapter = ReturnType<typeof prepareChapter>;
 
-// Chapter zero is the visible contents page. Each chapter gets one XHTML
-// skeleton and one body fragment. Resource zero is the cover.
+// Chapter zero is the visible contents page. Resource zero is the cover.
 export function writeKf8(title: string, chapters: Chapter[], css: string, resources: Bytes[]): Blob {
   const fragments: Entry[] = [], skeletons: Entry[] = [], selectors: string[] = [];
-  const starts: number[] = [], parts: Bytes[] = [];
+  const firstFragment: number[] = [], starts: number[] = [], parts: Bytes[] = [];
   let position = 0;
-  chapters.forEach(({ markup }, i) => {
-    const aid = kindleId(i * 1_000_000);
-    const head = utf8(`<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Reading List</title><link rel="stylesheet" type="text/css" href="kindle:flow:0001?mime=text/css"/></head><body aid="${aid}">`);
-    const tail = utf8('</body></html>');
-    const body = utf8(markup);
-    const length = head.length + tail.length;
-    starts.push(position + head.length);
-    selectors.push(`P-//*[@aid='${aid}']`);
-    fragments.push({ key: String(position + head.length).padStart(10, '0'), values: [-1, i, i, 0, body.length] });
-    skeletons.push({ key: `SKEL${String(i).padStart(10, '0')}`, values: [1, 1, position, length, position, length] });
-    parts.push(head, tail, body);
-    position += length + body.length;
+  chapters.forEach(({ skeleton, fragments: chunks }, i) => {
+    const length = skeleton.length;
+    const count = chunks.length;
+    firstFragment.push(fragments.length);
+    starts.push(position + chunks[0].position);
+    skeletons.push({ key: `SKEL${String(i).padStart(10, '0')}`, values: [count, count, position, length, position, length] });
+    parts.push(skeleton);
+    let offset = 0;
+    for (const chunk of chunks) {
+      selectors.push(chunk.selector);
+      fragments.push({
+        key: String(position + chunk.position).padStart(10, '0'),
+        values: [-1, i, fragments.length, offset, chunk.data.length],
+      });
+      parts.push(chunk.data);
+      offset += chunk.data.length;
+    }
+    position += length + offset;
   });
   const text = join([...parts, utf8(css)]);
   const titles = chapters.slice(1).map(c => c.title);
   const toc = titles.map((_, i) => ({
     key: i.toString(16).padStart(4, '0'),
-    values: [starts[i + 1], (starts[i + 2] ?? position) - starts[i + 1], -1, 0, i + 1, 0],
+    values: [starts[i + 1], (starts[i + 2] ?? position) - starts[i + 1], -1, 0, firstFragment[i + 1], 0],
   }));
   const records: Bytes[] = [bytes()];
   let first = 0;

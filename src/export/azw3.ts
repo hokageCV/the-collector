@@ -1,4 +1,5 @@
-import { kindleId, writeKf8 } from './kf8';
+import { writeKf8 } from './kf8';
+import { kindleId, prepareChapter } from './kf8-chapter';
 
 // Reflowable Kindle styles: leave body size, colors and font to the reader.
 const styles = `
@@ -84,13 +85,18 @@ export async function buildAzw3(html: string, files: Record<string, Uint8Array>,
     if (src) img.setAttribute('src', src);
     else img.replaceWith(img.alt || '[Image unavailable]');
   }
-  const serializer = new XMLSerializer();
-  const chapters = sections.map((section, i) => {
-    if (!i) section.querySelectorAll('a').forEach((link, j) => {
-      link.setAttribute('href', `kindle:pos:fid:${kindleId(j + 1)}:off:0000000000`);
-    });
-    section.setAttribute('aid', kindleId(i * 1_000_000 + 1));
-    return { title: i ? titles[i - 1] : 'Contents', markup: serializer.serializeToString(section) };
+  const [nav, ...articles] = sections;
+  const chapters = articles.map((article, i) => prepareChapter(article, titles[i], i + 1));
+  const links = nav.querySelectorAll('a');
+  // Fixed-width links let us measure the contents page before we know how
+  // many fragments precede the first article, even for a multi-page TOC.
+  const target = (id: number) => `kindle:pos:fid:${kindleId(id)}:off:0000000000`;
+  links.forEach(link => link.setAttribute('href', target(0)));
+  let fid = prepareChapter(nav, 'Contents', 0).fragments.length;
+  links.forEach((link, i) => {
+    link.setAttribute('href', target(fid));
+    fid += chapters[i].fragments.length;
   });
+  chapters.unshift(prepareChapter(nav, 'Contents', 0));
   return { blob: writeKf8(title, chapters, styles, resources), skipped: failed.size };
 }

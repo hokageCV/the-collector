@@ -36,13 +36,15 @@ export async function readingListCover(date: string): Promise<Uint8Array<ArrayBu
 }
 
 async function kindleImage(data: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
-  if (data[0] === 0xff && data[1] === 0xd8 || data[0] === 0x89 && data[1] === 0x50 ||
-      data[0] === 0x47 && data[1] === 0x49) return data.slice(); // JPEG, PNG, GIF
   const image = new Image();
   const type = /<svg[\s>]/i.test(new TextDecoder().decode(data.subarray(0, 1024))) ? 'image/svg+xml' : '';
   image.src = URL.createObjectURL(new Blob([data.slice()], { type }));
   try {
+    // Servers sometimes return an HTML error page with a successful HTTP status.
+    // Validate even formats that can be embedded without transcoding.
     await image.decode();
+    if ((data[0] === 0xff && data[1] === 0xd8) || (data[0] === 0x89 && data[1] === 0x50) ||
+        (data[0] === 0x47 && data[1] === 0x49)) return data.slice(); // JPEG, PNG, GIF
     const scale = Math.min(1, 1600 / Math.max(image.width, image.height));
     const canvas = new OffscreenCanvas(Math.max(1, image.width * scale), Math.max(1, image.height * scale));
     const ctx = canvas.getContext('2d');
@@ -55,12 +57,13 @@ async function kindleImage(data: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
 }
 
 export async function buildAzw3(html: string, files: Record<string, Uint8Array>, titles: string[],
-  title: string, cover: Uint8Array<ArrayBuffer>): Promise<Blob> {
+  title: string, cover: Uint8Array<ArrayBuffer>) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const sections = [...doc.body.querySelectorAll(':scope > nav, :scope > section')];
   if (!titles.length || sections.length !== titles.length + 1) throw new Error('Invalid article layout');
   const resources = [cover];
   const images = new Map<string, string>();
+  const failed = new Set<string>();
   for (const img of doc.querySelectorAll('img')) {
     const path = img.getAttribute('src') ?? '';
     img.removeAttribute('srcset');
@@ -68,11 +71,18 @@ export async function buildAzw3(html: string, files: Record<string, Uint8Array>,
       img.replaceWith(img.alt);
       continue;
     }
-    if (!images.has(path)) {
-      const id = resources.push(await kindleImage(files[path]));
-      images.set(path, `kindle:embed:${kindleId(id)}`);
+    if (!images.has(path) && !failed.has(path)) {
+      try {
+        const id = resources.push(await kindleImage(files[path]));
+        images.set(path, `kindle:embed:${kindleId(id)}`);
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === 'EncodingError')) throw error;
+        failed.add(path);
+      }
     }
-    img.setAttribute('src', images.get(path)!);
+    const src = images.get(path);
+    if (src) img.setAttribute('src', src);
+    else img.replaceWith(img.alt || '[Image unavailable]');
   }
   const serializer = new XMLSerializer();
   const chapters = sections.map((section, i) => {
@@ -82,5 +92,5 @@ export async function buildAzw3(html: string, files: Record<string, Uint8Array>,
     section.setAttribute('aid', kindleId(i * 1_000_000 + 1));
     return { title: i ? titles[i - 1] : 'Contents', markup: serializer.serializeToString(section) };
   });
-  return writeKf8(title, chapters, styles, resources);
+  return { blob: writeKf8(title, chapters, styles, resources), skipped: failed.size };
 }

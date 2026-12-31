@@ -76,7 +76,8 @@ until the download starts. For long exports, use the Options page.
 
 **Export** keeps the collection. **Export & clear** removes only unchanged exported articles after the
 download succeeds (and after conversion in Calibre mode). The extension
-remembers your choice. Use **Export** to check a book on your Kindle first.
+remembers your choice. If the browser cannot decode an image, it substitutes alt
+text, reports the skipped image count and keeps the collection. Use **Export** to check a book on your Kindle first.
 
 In Calibre mode the extension downloads a ZIP and the native host converts it
 to `reading_list_<date>.azw3`, then deletes the ZIP. On failure the ZIP stays

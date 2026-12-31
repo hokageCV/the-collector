@@ -40,7 +40,19 @@ try {
   const files = unzipSync(new Uint8Array(await blob.arrayBuffer()));
   const html = new TextDecoder().decode(files['combined.html']);
   const titles = articles.map(a => a.title);
-  const book = await buildAzw3(html, files, titles, 'Fixture collection', png);
+  // jsdom has no image decoder. Simulate the browser's EncodingError for bad bytes.
+  globalThis.Image = class {
+    async decode() {
+      const raw = await (await fetch(this.src)).arrayBuffer();
+      if (!Buffer.from(raw).equals(png)) throw new DOMException('Invalid image', 'EncodingError');
+    }
+  };
+  const damaged = await buildAzw3('<nav></nav><section><img src="bad" alt="Chart"><img src="bad"><img src="ok"></section>',
+    { bad: png.subarray(0, 8), ok: png }, ['Article'], 'Broken image', png);
+  assert.equal(damaged.skipped, 1);
+  assert.match(await damaged.blob.text(), /Chart\[Image unavailable\]<img src="kindle:embed:0002"/);
+  const { blob: book, skipped } = await buildAzw3(html, files, titles, 'Fixture collection', png);
+  assert.equal(skipped, 0);
   const data = Buffer.from(await book.arrayBuffer());
   assert.equal(data.toString('ascii', 60, 68), 'BOOKMOBI');
   const offsets = Array.from({ length: data.readUInt16BE(76) }, (_, i) => data.readUInt32BE(78 + 8 * i));

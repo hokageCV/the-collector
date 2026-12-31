@@ -219,13 +219,13 @@ ${sections}
   if (!native) {
     const now = new Date();
     const stamp = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' ');
-    const blob = await buildAzw3(doc, files, articles.map(a => a.title), `My Reading List ${stamp}`, await readingListCover(stamp));
-    return { blob, filename: `reading_list_${stamp.replace(' ', '_').replace(':', '-')}.azw3` };
+    const { blob, skipped } = await buildAzw3(doc, files, articles.map(a => a.title), `My Reading List ${stamp}`, await readingListCover(stamp));
+    return { blob, skipped, filename: `reading_list_${stamp.replace(' ', '_').replace(':', '-')}.azw3` };
   }
   files['combined.html'] = new TextEncoder().encode(doc);
 
   const zipped = zipSync(files, { level: 6 });
-  return { blob: new Blob([zipped], { type: 'application/zip' }), filename: 'the-collector-export.zip' };
+  return { skipped: 0, blob: new Blob([zipped], { type: 'application/zip' }), filename: 'the-collector-export.zip' };
 }
 
 /**
@@ -247,7 +247,7 @@ export async function startBundleDownload(
         loadImages: () => getImagesForArticle(article.id),
       }));
   const native = (await chrome.storage.local.get('useCalibre')).useCalibre === true;
-  const { blob, filename } = await buildExport(articles, native);
+  const { blob, filename, skipped } = await buildExport(articles, native);
   const url = URL.createObjectURL(blob);
   try {
     const downloadId = await chrome.downloads.download({
@@ -256,7 +256,7 @@ export async function startBundleDownload(
       saveAs: false,
     });
     const snapshot = saved.map(({ id, revision }) => ({ id, revision }));
-    return { downloadId, native, snapshot, revokeUrl: () => URL.revokeObjectURL(url) };
+    return { downloadId, native, snapshot, skipped, revokeUrl: () => URL.revokeObjectURL(url) };
   } catch (err) {
     URL.revokeObjectURL(url);
     throw err;
@@ -264,12 +264,16 @@ export async function startBundleDownload(
 }
 
 export function exportToBackground(
-  { downloadId, native, snapshot }: Awaited<ReturnType<typeof startBundleDownload>>,
+  { downloadId, native, snapshot, skipped }: Awaited<ReturnType<typeof startBundleDownload>>,
   mode: ExportMode,
 ): Promise<ExportConvertResponse> {
-  const request: ExportConvertRequest = { type: 'export-convert', downloadId, native, mode, snapshot };
+  // Keep the originals if a damaged image made the book incomplete.
+  const request: ExportConvertRequest = { type: 'export-convert', downloadId, native, mode: skipped ? 'export' : mode, snapshot };
   return new Promise(resolve => {
     chrome.runtime.sendMessage(request, (resp: ExportConvertResponse) => {
+      if (resp?.ok && skipped) {
+        resp.warning = `Skipped unreadable images: ${skipped}.` + (mode === 'clear' ? ' Collection kept.' : '');
+      }
       resolve(resp ?? { ok: false, message: chrome.runtime.lastError?.message ?? 'no response' });
     });
   });

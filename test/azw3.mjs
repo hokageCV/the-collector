@@ -57,6 +57,39 @@ try {
     const offsets = Array.from({ length: data.readUInt16BE(76) }, (_, i) => data.readUInt32BE(78 + 8 * i));
     return offsets.map((p, i) => data.subarray(p, offsets[i + 1]));
   }
+  const coverLines = [];
+  globalThis.OffscreenCanvas = class {
+    getContext() {
+      return {
+        fillRect() {},
+        fillText: text => coverLines.push(text),
+        measureText: text => ({ width: text.length * 24 }),
+      };
+    }
+    async convertToBlob() { return new Blob([png]); }
+  };
+  const heading = `Why A/B? ${'字'.repeat(70)}`;
+  const shortTitle = `Why A/B? ${'字'.repeat(51)}`;
+  const fileStem = shortTitle.replace('/', '-').replace('?', '-');
+  const current = [{ slug: 'article', title: heading, url: 'https://example.org/',
+    html: '<p>Article body</p>', loadImages: async () => [] }];
+  const zip = await buildExport(current, true, true);
+  assert.equal(zip.filename, `${fileStem}.zip`);
+  const bundle = unzipSync(new Uint8Array(await zip.blob.arrayBuffer()));
+  assert.equal(new TextDecoder().decode(bundle['article-title.txt']), shortTitle);
+  const document = new DOMParser().parseFromString(new TextDecoder().decode(bundle['combined.html']), 'text/html');
+  assert.equal(document.title, shortTitle);
+  assert.equal(document.querySelector('section > h1').textContent, heading);
+  assert.equal((await buildExport(current, true)).filename, 'the-collector-export.zip');
+  assert.equal(files['article-title.txt'], undefined);
+  const single = await buildExport(current, false, true);
+  assert.equal(single.filename, `${fileStem}.azw3`);
+  const [singleHeader] = splitRecords(Buffer.from(await single.blob.arrayBuffer()));
+  const nameOffset = singleHeader.readUInt32BE(84);
+  const nameLength = singleHeader.readUInt32BE(88);
+  assert.equal(singleHeader.toString('utf8', nameOffset, nameOffset + nameLength), shortTitle);
+  assert.equal(coverLines.slice(1, -1).join(' '), shortTitle);
+
   const { writeKf8 } = await import(join(dir, 'kf8.mjs'));
   const { prepareChapter } = await import(join(dir, 'kf8-chapter.mjs'));
   const longText = '📚文本é & < >'.repeat(5000);

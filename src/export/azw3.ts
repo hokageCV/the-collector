@@ -17,7 +17,7 @@ pre, code { font-family: monospace; font-size: .9em; white-space: pre-wrap; word
 table { border-collapse: collapse; font-size: .9em; }
 th, td { border: 1px solid; padding: .25em; }`;
 
-export async function readingListCover(date: string): Promise<Uint8Array<ArrayBuffer>> {
+export async function readingListCover(date: string, articleTitle?: string): Promise<Uint8Array<ArrayBuffer>> {
   const canvas = new OffscreenCanvas(600, 800);
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Cover rendering unavailable');
@@ -27,9 +27,21 @@ export async function readingListCover(date: string): Promise<Uint8Array<ArrayBu
   ctx.fillRect(54, 60, 492, 6);
   ctx.font = 'bold 24px sans-serif';
   ctx.fillText('THE COLLECTOR', 54, 110);
-  ctx.font = 'italic 90px serif';
-  ctx.fillText('My Reading', 54, 375, 492);
-  ctx.fillText('List', 54, 470);
+  if (articleTitle) {
+    ctx.font = 'italic 48px serif';
+    const lines: string[] = [];
+    for (const word of articleTitle.split(' ')) {
+      const last = lines.length - 1;
+      const next = last < 0 ? word : `${lines[last]} ${word}`;
+      if (last >= 0 && ctx.measureText(next).width <= 492) lines[last] = next;
+      else lines.push(word);
+    }
+    lines.forEach((line, i) => ctx.fillText(line, 54, 420 + (i - (lines.length - 1) / 2) * 60, 492));
+  } else {
+    ctx.font = 'italic 90px serif';
+    ctx.fillText('My Reading', 54, 375, 492);
+    ctx.fillText('List', 54, 470);
+  }
   ctx.font = '32px sans-serif';
   ctx.fillText(date, 54, 710);
   ctx.fillRect(54, 738, 492, 2);

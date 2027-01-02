@@ -19,6 +19,16 @@ interface CurrentArticleBundle {
   images: ArticleImage[];
 }
 
+function currentArticleName(heading: string) {
+  const normalized = heading.replace(/[\s\u0000-\u001f\u007f]+/g, ' ').trim();
+  // 60 code points also fit in a 255-byte filename with room for the extension and collision suffix.
+  const limit = 60;
+  const title = Array.from(normalized).slice(0, limit).join('').trimEnd() || 'Untitled article';
+  const stem = title.replace(/[<>:"/\\|?*]/g, '-').replace(/^[. ]+|[. ]+$/g, '') || 'Untitled article';
+  const reserved = /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]) *(?:\.|$)/i;
+  return { title, stem: reserved.test(stem) ? `_${Array.from(stem).slice(0, limit - 1).join('')}` : stem };
+}
+
 export async function waitForDownloadCompletion(id: number): Promise<void> {
   const item = (await chrome.downloads.search({ id }))[0];
   if (!item) throw new Error('Export download was removed');
@@ -58,9 +68,10 @@ export async function getDownloadPath(id: number): Promise<string> {
  * emoji rasterization needs DOMParser and canvas, which a service worker has
  * no access to.
  */
-export async function buildExport(articles: BundleArticle[], native: boolean) {
+export async function buildExport(articles: BundleArticle[], native: boolean, currentArticle = false) {
   if (articles.length === 0) throw new Error('No articles to export');
 
+  const name = currentArticle ? currentArticleName(articles[0].title) : undefined;
   const toc = articles
     .map((a) => `<li><a href="#${a.slug}">${escapeHtml(a.title)}</a></li>`)
     .join('\n');
@@ -71,7 +82,7 @@ export async function buildExport(articles: BundleArticle[], native: boolean) {
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>The Collector — Reading List</title>
+<title>${escapeHtml(name?.title ?? 'The Collector — Reading List')}</title>
 <style>
 ${themeCss}
   * { box-sizing: border-box; }
@@ -219,13 +230,18 @@ ${sections}
   if (!native) {
     const now = new Date();
     const stamp = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' ');
-    const { blob, skipped } = await buildAzw3(doc, files, articles.map(a => a.title), `My Reading List ${stamp}`, await readingListCover(stamp));
-    return { blob, skipped, filename: `reading_list_${stamp.replace(' ', '_').replace(':', '-')}.azw3` };
+    const title = name?.title ?? `My Reading List ${stamp}`;
+    const stem = name?.stem ?? `reading_list_${stamp.replace(' ', '_').replace(':', '-')}`;
+    const cover = await readingListCover(stamp, name?.title);
+    const { blob, skipped } = await buildAzw3(doc, files, articles.map(a => a.title), title, cover);
+    return { blob, skipped, filename: `${stem}.azw3` };
   }
-  files['combined.html'] = new TextEncoder().encode(doc);
+  const encoder = new TextEncoder();
+  files['combined.html'] = encoder.encode(doc);
+  if (name) files['article-title.txt'] = encoder.encode(name.title);
 
   const zipped = zipSync(files, { level: 6 });
-  return { skipped: 0, blob: new Blob([zipped], { type: 'application/zip' }), filename: 'the-collector-export.zip' };
+  return { skipped: 0, blob: new Blob([zipped], { type: 'application/zip' }), filename: `${name?.stem ?? 'the-collector-export'}.zip` };
 }
 
 /**
@@ -247,7 +263,7 @@ export async function startBundleDownload(
         loadImages: () => getImagesForArticle(article.id),
       }));
   const native = (await chrome.storage.local.get('useCalibre')).useCalibre === true;
-  const { blob, filename, skipped } = await buildExport(articles, native);
+  const { blob, filename, skipped } = await buildExport(articles, native, current !== undefined);
   const url = URL.createObjectURL(blob);
   try {
     const downloadId = await chrome.downloads.download({

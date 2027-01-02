@@ -155,17 +155,6 @@ def handle_convert(zip_path_raw: object) -> dict:
             "Install Calibre (ebook-convert) and try again.",
         }
 
-    # Single timestamp used for both filename and book title.
-    now = datetime.now()
-    stamp = now.strftime("%Y-%m-%d_%H-%M")
-    title_stamp = now.strftime("%Y-%m-%d %H:%M")
-    output_path = zip_path.parent / f"reading_list_{stamp}.azw3"
-    if output_path.exists():
-        i = 2
-        while (zip_path.parent / f"reading_list_{stamp}-{i}.azw3").exists():
-            i += 1
-        output_path = zip_path.parent / f"reading_list_{stamp}-{i}.azw3"
-
     tmpdir = Path(tempfile.mkdtemp(prefix="the-collector-"))
     try:
         try:
@@ -179,12 +168,33 @@ def handle_convert(zip_path_raw: object) -> dict:
         if combined is None:
             return {"success": False, "error": "The export does not contain combined.html."}
 
+        article_title = tmpdir / "article-title.txt"
+        if article_title.is_file():
+            try:
+                with article_title.open(encoding="utf-8") as title_file:
+                    title = title_file.read(60).strip()
+            except (OSError, UnicodeError):
+                return {"success": False, "error": "Could not read the article title."}
+            if not title or "\0" in title:
+                return {"success": False, "error": "Invalid article title."}
+            stem = zip_path.stem[:60].rstrip(". ") or "Untitled article"
+        else:
+            now = datetime.now()
+            title = f"My Reading List {now:%Y-%m-%d %H:%M}"
+            stem = f"reading_list_{now:%Y-%m-%d_%H-%M}"
+
+        output_path = zip_path.parent / f"{stem}.azw3"
+        i = 2
+        while output_path.exists():
+            output_path = zip_path.parent / f"{stem}-{i}.azw3"
+            i += 1
+
         cmd = [
             ebook_convert,
             str(combined),
             str(output_path),
             "--title",
-            f"My Reading List {title_stamp}",
+            title,
             "--authors",
             "Various",
             "--level1-toc",
